@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card">
+  <h2 class="card-title">{{ t('nav_notifications') }}</h2>
+  {% if not notifications %}
+    <p class="muted">{{ 'कोई सूचना नहीं है।' if lang == 'hi' else 'No notifications yet.' }}</p>
+  {% endif %}
+
+  {% for n in notifications %}
+  <div class="tenant-item" style="border-left: 4px solid {{ '#c5221f' if n.type == 'rent_increase' else '#0f62fe' }};">
+    <div class="row-between">
+      <div>
+        <div style="font-weight:800;font-size:16px;">
+          {{ n.title_hi if lang == 'hi' else n.title_en }}
+          {% if not n.is_read %}<span class="badge badge-pending">{{ 'नई' if lang == 'hi' else 'New' }}</span>{% endif %}
+        </div>
+        <div style="margin-top:4px;">{{ n.message_hi if lang == 'hi' else n.message_en }}</div>
+        <div class="muted" style="font-size:12px;margin-top:4px;">{{ n.created_at[:16].replace('T', ' ') }}</div>
+      </div>
+      {% if not n.is_read %}
+      <form method="post" action="/tenant/notifications/{{ n.id }}/read">
+        <button type="submit" class="btn btn-outline btn-sm">{{ t('mark_read') }}</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+{% endblock %}

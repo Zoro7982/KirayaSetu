@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card" style="background:#0b2545;color:#fff;border-color:#0b2545;">
+  <div class="row-between">
+    <div>
+      <div style="font-size:13px;color:#b9d1ee;">{{ owner.property_name }}</div>
+      <div style="font-size:20px;font-weight:800;">{{ owner.full_name }}</div>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:12px;color:#b9d1ee;">{{ t('owner_id_label') }}</div>
+      <div style="font-size:18px;font-weight:800;">{{ owner.owner_code }}</div>
+      <a href="/owner/settings" style="color:#b9d1ee;font-size:12px;text-decoration:underline;">{{ 'सेटिंग्स' if lang == 'hi' else 'Settings' }}</a>
+    </div>
+  </div>
+</div>
+
+<div class="grid-3" style="margin-bottom:14px;">
+  <div class="stat-card">
+    <div class="stat-label">{{ t('total_tenants') }} (max 500)</div>
+    <div class="stat-val">{{ stats.total_tenants }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">{{ t('pending_approvals') }}</div>
+    <div class="stat-val" style="color:{{ '#c5221f' if stats.pending_approvals > 0 else '#137333' }};">
+      {{ stats.pending_approvals }}
+    </div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">{{ t('collected_this_month') }} ({{ current_month }})</div>
+    <div class="stat-val" style="color:#137333;">₹{{ format_inr(stats.collected_month) }}</div>
+    <div class="muted" style="font-size:12px;">{{ t('expected_this_month') }}: ₹{{ format_inr(stats.expected_month) }}</div>
+  </div>
+</div>
+
+<div class="card">
+  <form method="get" action="/owner" class="stack">
+    <div class="grid-2">
+      <input type="text" name="q" value="{{ q }}" placeholder="{{ t('search_placeholder') }}">
+      <select name="filter">
+        <option value="all" {{ 'selected' if f == 'all' else '' }}>{{ t('all') }}</option>
+        <option value="pending" {{ 'selected' if f == 'pending' else '' }}>{{ t('status_pending') }}</option>
+        <option value="owner_filled" {{ 'selected' if f == 'owner_filled' else '' }}>{{ t('owner_filled') }}</option>
+        <option value="unpaid" {{ 'selected' if f == 'unpaid' else '' }}>{{ t('unpaid') }} / {{ t('partial') }} ({{ current_month }})</option>
+      </select>
+    </div>
+    <div class="inline-actions">
+      <button type="submit" class="btn btn-primary">{{ t('search') }}</button>
+      <a href="/owner/tenants/new" class="btn btn-success">{{ t('nav_add_tenant') }}</a>
+    </div>
+  </form>
+</div>
+
+{% if not tenants %}
+<div class="card">
+  <p class="muted" style="margin:0;">
+    {{ 'कोई किरायेदार नहीं मिला। नया किरायेदार जोड़ने के लिए "+ नया किरायेदार" दबाएँ।' if lang == 'hi' else 'No tenants found. Tap "+ Add Tenant" to register a tenant.' }}
+  </p>
+</div>
+{% else %}
+  {% for item in tenants %}
+  <div class="tenant-item">
+    <div class="row-between">
+      <div>
+        <strong style="font-size:18px;">{{ item.full_name }}</strong>
+        {% if item.room_number %}
+          <span class="badge badge-info">{{ t('room_number') }}: {{ item.room_number }}</span>
+        {% endif %}
+        <div class="muted" style="margin-top:2px;">
+          {{ item.tenant_code }}
+          {% if item.phone %} &bull; <a href="tel:{{ item.phone }}">{{ item.phone }}</a>{% endif %}
+          &bull; {{ t('total_occupants_owner_pov') }}: <strong>{{ item.occupants_count }}</strong>
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <span class="badge badge-{{ item.approval_status }}">{{ t('status_' ~ item.approval_status) }}</span>
+        <div style="margin-top:4px;font-size:12px;" class="muted">
+          {{ t('owner_filled') if item.created_by_owner else t('self_filled') }}
+        </div>
+      </div>
+    </div>
+
+    <hr class="divider">
+
+    <div class="row-between">
+      <div>
+        <div class="muted">{{ t('monthly_rent') }}: <strong style="color:#14202b;">₹{{ format_inr(item.monthly_rent) }}</strong></div>
+        <div class="muted">
+          {{ current_month }} {{ t('nav_payments') }}:
+          <strong>₹{{ format_inr(item.paid_this_month) }}</strong>
+          <span class="badge badge-{{ item.month_status }}">{{ t(item.month_status) }}</span>
+        </div>
+      </div>
+      <div class="inline-actions">
+        <a href="/owner/tenants/{{ item.id }}" class="btn btn-primary btn-sm">
+          {{ 'पूरा विवरण / किराया' if lang == 'hi' else 'Open / Manage' }}
+        </a>
+        <a href="/owner/tenants/{{ item.id }}#log-payment" class="btn btn-outline btn-sm">
+          {{ t('log_payment') }}
+        </a>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+
+  {% if total_pages > 1 %}
+  <div class="row-between card">
+    <div>{{ 'पेज' if lang == 'hi' else 'Page' }} {{ page }} / {{ total_pages }}</div>
+    <div class="inline-actions">
+      {% if page > 1 %}
+      <a href="/owner?q={{ q | urlencode }}&filter={{ f }}&page={{ page - 1 }}" class="btn btn-outline btn-sm">&laquo; {{ t('back') }}</a>
+      {% endif %}
+      {% if page < total_pages %}
+      <a href="/owner?q={{ q | urlencode }}&filter={{ f }}&page={{ page + 1 }}" class="btn btn-outline btn-sm">{{ 'आगे' if lang == 'hi' else 'Next' }} &raquo;</a>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+{% endif %}
+
+{% endblock %}

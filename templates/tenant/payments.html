@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="alert alert-info">
+  <div>{{ t('editable_window_hint') }}</div>
+  <div style="margin-top:4px;font-weight:500;">{{ t('cash_approval_hint') }}</div>
+</div>
+
+<div class="card">
+  <div class="row-between" style="margin-bottom:10px;">
+    <h2 class="card-title" style="margin:0;">{{ t('log_payment') }}</h2>
+    <div style="font-weight:800;color:#0f62fe;">{{ t('monthly_rent') }}: ₹{{ format_inr(tenant.monthly_rent) }}</div>
+  </div>
+  <form method="post" action="/tenant/payments" enctype="multipart/form-data" data-compress-uploads="1">
+    <div class="grid-3">
+      <div class="form-group">
+        <label for="billing_month">{{ t('billing_month') }} *</label>
+        <input id="billing_month" name="billing_month" type="month" required value="{{ current_month }}">
+      </div>
+      <div class="form-group">
+        <label for="amount_paid">{{ t('amount_paid') }} *</label>
+        <input id="amount_paid" name="amount_paid" type="number" inputmode="numeric" min="1" step="1" required value="{{ tenant.monthly_rent|int if tenant.monthly_rent > 0 else '' }}">
+      </div>
+      <div class="form-group">
+        <label for="payment_method">{{ t('payment_method') }} *</label>
+        <select id="payment_method" name="payment_method" data-txn-target="tenant-new-txn-box" data-require-ss="1">
+          <option value="cash">{{ t('method_cash') }}</option>
+          <option value="upi">{{ t('method_upi') }}</option>
+          <option value="bank_transfer">{{ t('method_bank_transfer') }}</option>
+          <option value="other">{{ t('method_other') }}</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="tenant-new-txn-box" style="display:none;">
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="transaction_id">{{ t('transaction_id') }} *</label>
+          <input id="transaction_id" name="transaction_id" type="text" data-txn-id="1" placeholder="{{ 'यूपीआई / बैंक रेफरेंस नंबर' if lang == 'hi' else 'e.g. UPI / Bank Reference ID' }}">
+        </div>
+        <div class="form-group">
+          <label for="screenshot_file">{{ t('payment_screenshot') }} *</label>
+          <input id="screenshot_file" name="screenshot_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" data-txn-ss="1">
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="form-group">
+        <label for="payment_date">{{ t('payment_date') }} *</label>
+        <input id="payment_date" name="payment_date" type="date" required value="{{ today }}">
+      </div>
+      <div class="form-group">
+        <label for="reference_note">{{ t('reference_note') }}</label>
+        <input id="reference_note" name="reference_note" type="text" placeholder="{{ 'कोई टिप्पणी' if lang == 'hi' else 'Optional note' }}">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-success btn-block">{{ t('log_payment') }}</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3 class="card-title">{{ t('nav_payments') }} ({{ payments|length }})</h3>
+  {% if not payments %}
+    <p class="muted">{{ 'अभी कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments logged yet.' }}</p>
+  {% endif %}
+
+  {% for p in payments %}
+  <div class="tenant-item">
+    <div class="row-between">
+      <div>
+        <strong style="font-size:17px;">{{ p.billing_month }}</strong> &mdash;
+        <strong style="color:#137333;font-size:18px;">₹{{ format_inr(p.amount_paid) }}</strong>
+        <span class="badge badge-{{ p.approval_status }}">{{ t('status_' ~ p.approval_status) }}</span>
+        <div class="muted">
+          {{ payment_method_label(p.payment_method) }} &bull; {{ p.payment_date }}
+          {% if p.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ p.transaction_id }}</strong>{% endif %}
+          {% if p.screenshot_path %} &bull; <a href="/docs/{{ p.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
+          {% if p.reference_note %} &bull; {{ p.reference_note }}{% endif %}
+        </div>
+        {% if p.review_note %}
+        <div class="muted" style="font-size:13px;">{{ p.review_note }}</div>
+        {% endif %}
+      </div>
+      <div>
+        {% if p.can_edit %}
+          <span class="countdown-pill"
+                data-countdown-sec="{{ p.seconds_remaining }}"
+                data-prefix="{{ 'सुधार समय: ' if lang == 'hi' else 'Editable: ' }}"
+                data-locked-text="{{ t('locked_owner_only') }}"
+                data-edit-btn="edit-box-{{ p.id }}">
+            {{ 'सुधार समय: ' if lang == 'hi' else 'Editable: ' }}{{ p.seconds_remaining // 60 }}m {{ '%02d'|format(p.seconds_remaining % 60) }}s
+          </span>
+        {% else %}
+          <span class="badge badge-rejected">{{ t('locked_owner_only') }}</span>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if p.can_edit %}
+    <div id="edit-box-{{ p.id }}" style="margin-top:10px;">
+      <form method="post" action="/tenant/payments/{{ p.id }}/edit" enctype="multipart/form-data" data-compress-uploads="1">
+        <div class="grid-3">
+          <div class="form-group">
+            <label>{{ t('amount_paid') }}</label>
+            <input name="amount_paid" type="number" inputmode="numeric" min="1" step="1" required value="{{ p.amount_paid|int }}">
+          </div>
+          <div class="form-group">
+            <label>{{ t('payment_method') }}</label>
+            <select name="payment_method" data-txn-target="edit-txn-{{ p.id }}" data-require-ss="{{ '0' if p.screenshot_path else '1' }}">
+              {% for pm in ['cash', 'upi', 'bank_transfer', 'other'] %}
+              <option value="{{ pm }}" {{ 'selected' if p.payment_method == pm else '' }}>{{ payment_method_label(pm) }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>{{ t('reference_note') }}</label>
+            <input name="reference_note" type="text" value="{{ p.reference_note }}">
+          </div>
+        </div>
+        <div id="edit-txn-{{ p.id }}" style="{{ 'display:none;' if p.payment_method == 'cash' else '' }}">
+          <div class="grid-2">
+            <div class="form-group">
+              <label>{{ t('transaction_id') }} *</label>
+              <input name="transaction_id" type="text" data-txn-id="1" value="{{ p.transaction_id }}">
+            </div>
+            <div class="form-group">
+              <label>{{ t('payment_screenshot') }} {{ '' if p.screenshot_path else '*' }}</label>
+              <input name="screenshot_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" data-txn-ss="1">
+            </div>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">{{ t('edit_payment') }}</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+{% endblock %}

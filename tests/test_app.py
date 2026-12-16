@@ -1,0 +1,123 @@
+"""Unit & policy tests for KirayaSetu v2 rules."""
+
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
+from fastapi.testclient import TestClient
+from PIL import Image
+import pytest
+
+from app.dependencies import (
+    can_edit_payment,
+    decode_signed_cookie,
+    encode_signed_cookie,
+    normalize_phone,
+    payment_seconds_remaining,
+)
+from app.i18n import TRANSLATIONS, t
+from app.image_utils import process_id_upload
+from app.main import app
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def test_bilingual_dictionary_completeness_and_no_literacy_terms():
+    forbidden = ("illiterate", "literate", "साक्षर", "असाक्षर")
+    for key, langs in TRANSLATIONS.items():
+        assert "en" in langs and langs["en"], f"Missing EN for {key}"
+        assert "hi" in langs and langs["hi"], f"Missing HI for {key}"
+        for text in (langs["en"], langs["hi"]):
+            low = text.lower()
+            for word in forbidden:
+                assert word not in low, f"Forbidden word '{word}' found in i18n key '{key}'"
+
+    for tmpl in (BASE_DIR / "templates").rglob("*.html"):
+        body = tmpl.read_text(encoding="utf-8").lower()
+        for word in forbidden:
+            assert word not in body, f"Forbidden word '{word}' found in {tmpl}"
+
+
+def test_phone_normalization():
+    assert normalize_phone("+91 98765-43210") == "9876543210"
+    assert normalize_phone("09876543210") == "9876543210"
+    assert normalize_phone("9876543210") == "9876543210"
+
+
+def test_signed_cookie_roundtrip_and_tamper_detection():
+    token = encode_signed_cookie({"user_id": "u1", "role": "owner"})
+    assert decode_signed_cookie(token) == {"user_id": "u1", "role": "owner"}
+    tampered = token[:-4] + "dead"
+    assert decode_signed_cookie(tampered) is None
+
+
+def test_18_minute_payment_edit_window():
+    now = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
+    p_open = {
+        "logged_by_user_id": "tenant-1",
+        "editable_until": (now + timedelta(minutes=10)).isoformat(),
+    }
+    assert payment_seconds_remaining(p_open, now) == 600
+    assert can_edit_payment(p_open, "tenant", "tenant-1", now) is True
+    assert can_edit_payment(p_open, "tenant", "other-tenant", now) is False
+
+    p_expired = {
+        "logged_by_user_id": "tenant-1",
+        "editable_until": (now - timedelta(seconds=1)).isoformat(),
+    }
+    assert payment_seconds_remaining(p_expired, now) == 0
+    assert can_edit_payment(p_expired, "tenant", "tenant-1", now) is False
+    assert can_edit_payment(p_expired, "owner", "owner-1", now) is True
+
+
+def test_upload_only_jpg_and_pdf_max_2mb():
+    # Valid JPEG works
+    buf_jpg = BytesIO()
+    Image.new("RGB", (2000, 1400), color=(40, 120, 200)).save(buf_jpg, format="JPEG")
+    processed, ct, ext = process_id_upload(buf_jpg.getvalue(), "image/jpeg", "aadhaar.jpg")
+    assert ct == "image/jpeg" and ext == "jpg"
+    with Image.open(BytesIO(processed)) as out_img:
+        assert max(out_img.size) <= 1400
+
+    # Valid PDF works
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
+    p_pdf, ct_pdf, ext_pdf = process_id_upload(pdf_bytes, "application/pdf", "id.pdf")
+    assert ct_pdf == "application/pdf" and ext_pdf == "pdf" and p_pdf == pdf_bytes
+
+    # PNG must be rejected
+    buf_png = BytesIO()
+    Image.new("RGB", (200, 200), color=(10, 20, 30)).save(buf_png, format="PNG")
+    with pytest.raises(ValueError, match="JPG and PDF"):
+        process_id_upload(buf_png.getvalue(), "image/png", "id.png")
+
+    # > 2 MB must be rejected
+    oversized = b"%PDF-1.4\n" + (b"0" * (2 * 1024 * 1024 + 100))
+    with pytest.raises(ValueError, match="2 MB"):
+        process_id_upload(oversized, "application/pdf", "big.pdf")
+
+
+def test_login_page_has_owner_register_link_and_hides_admin():
+    client = TestClient(app)
+    res = client.get("/login")
+    assert res.status_code == 200
+    assert "/register-owner" in res.text
+    assert "Owner of property? Register here.." in res.text
+    assert "After registering, enter your Aadhaar" not in res.text
+    assert "ks-admin" not in res.text
+    assert "/admin" not in res.text
+
+
+def test_health_and_language_switch():
+    client = TestClient(app)
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok"}
+
+    lang_res = client.get("/set-lang?lang=hi&next=/login", follow_redirects=False)
+    assert lang_res.status_code == 303
+    assert lang_res.cookies.get("ks_lang") == "hi"
+
+    js_res = client.get("/static/app.js?v=3")
+    assert js_res.status_code == 200
+    assert "renderCoresidentSlots" in js_res.text
+    assert "no-cache" in js_res.headers.get("cache-control", "")

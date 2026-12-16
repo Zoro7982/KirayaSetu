@@ -1,0 +1,1 @@
+"""KirayaSetu application package."""

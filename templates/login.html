@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="grid-2">
+  <div class="card">
+    <h2 class="card-title">{{ t('login_title') }}</h2>
+    <p class="muted">
+      {{ 'मकान मालिक और किरायेदार दोनों यहीं से लॉग इन करें।' if lang == 'hi' else 'Property Owners and Tenants login here.' }}
+    </p>
+    <form method="post" action="/login">
+      <div class="form-group">
+        <label for="login_phone">{{ t('mobile_number') }} *</label>
+        <input id="login_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+      </div>
+      <div class="form-group">
+        <label for="login_pin">{{ t('pin_4_digit') }} *</label>
+        <input id="login_pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="••••">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">{{ t('login_btn') }}</button>
+    </form>
+    <hr class="divider">
+    <p class="help-text">
+      {{ 'अगर आप खुद फॉर्म नहीं भर पा रहे हैं, तो मकान मालिक आपका पूरा विवरण भर देंगे।' if lang == 'hi' else 'Need assistance? The Property Owner can fill out your details for you.' }}
+    </p>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">{{ t('new_tenant_register') }}</h2>
+    {% if not owners %}
+      <div class="alert alert-warn" style="font-size:14px;">
+        {{ 'अभी कोई मंज़ूर मकान मालिक उपलब्ध नहीं है। मालिक के रजिस्टर व एडमिन मंज़ूरी के बाद आप रजिस्टर कर सकते हैं।' if lang == 'hi' else 'No approved Property Owner is registered yet. Once an Owner registers and is approved by Admin, you can register here.' }}
+      </div>
+    {% else %}
+    <form method="post" action="/register-tenant">
+      <div class="form-group">
+        <label for="reg_name">{{ t('full_name') }} *</label>
+        <input id="reg_name" name="full_name" type="text" required placeholder="{{ 'आपका पूरा नाम' if lang == 'hi' else 'Your full name' }}">
+      </div>
+      <div class="form-group">
+        <label for="reg_phone">{{ t('mobile_number') }} *</label>
+        <input id="reg_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+      </div>
+      <div class="form-group">
+        <label for="reg_pin">{{ t('pin_4_digit') }} *</label>
+        <input id="reg_pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="4 digits (e.g. 2580)">
+      </div>
+      {% if owners|length > 1 %}
+      <div class="form-group">
+        <label for="owner_code">{{ t('owner_id_label') }} *</label>
+        <select id="owner_code" name="owner_code" required>
+          {% for ow in owners %}
+          <option value="{{ ow.owner_code }}">{{ ow.owner_code }} — {{ ow.full_name }} ({{ ow.property_name }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% else %}
+      <input type="hidden" name="owner_code" value="{{ owners[0].owner_code }}">
+      <div class="alert alert-info" style="font-size:13px">
+        {{ t('owner_name_label') }}: <strong>{{ owners[0].full_name }}</strong>
+        &bull; {{ t('owner_id_label') }}: <strong>{{ owners[0].owner_code }}</strong>
+      </div>
+      {% endif %}
+      <button type="submit" class="btn btn-success btn-block">{{ t('register_tenant_btn') }}</button>
+    </form>
+    {% endif %}
+
+    <div style="margin-top:12px;text-align:center;">
+      <a href="/register-owner" style="font-size:12px;color:#526273;text-decoration:underline;">
+        {{ t('owner_register_small_link') }}
+      </a>
+    </div>
+  </div>
+</div>
+
+{% endblock %}

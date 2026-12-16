@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card">
+  <div class="row-between">
+    <h2 class="card-title" style="margin:0;">{{ t('nav_payments') }} — {{ billing_month }}</h2>
+    <form method="get" action="/owner/payments" class="inline-actions">
+      <input type="month" name="month" value="{{ billing_month }}" style="width:auto;min-height:40px;">
+      <button type="submit" class="btn btn-primary btn-sm">{{ t('filter') }}</button>
+    </form>
+  </div>
+  <div class="grid-2" style="margin-top:12px;">
+    <div class="stat-card">
+      <div class="stat-label">{{ t('collected_this_month') }}</div>
+      <div class="stat-val" style="color:#137333;">₹{{ format_inr(total_collected) }}</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">{{ t('expected_this_month') }}</div>
+      <div class="stat-val">₹{{ format_inr(total_expected) }}</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h3 class="card-title">{{ t('log_payment') }}</h3>
+  <form method="post" action="/owner/payments/log" enctype="multipart/form-data" data-compress-uploads="1">
+    <div class="grid-3">
+      <div class="form-group">
+        <label>{{ t('nav_tenants') }} *</label>
+        <select name="tenant_id" required>
+          {% for item in tenant_summaries %}
+          <option value="{{ item.id }}">{{ item.full_name }} ({{ item.room_number or item.tenant_code }}) — ₹{{ format_inr(item.monthly_rent) }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>{{ t('billing_month') }} *</label>
+        <input name="billing_month" type="month" required value="{{ billing_month }}">
+      </div>
+      <div class="form-group">
+        <label>{{ t('amount_paid') }} *</label>
+        <input name="amount_paid" type="number" inputmode="numeric" min="1" step="1" required>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label>{{ t('payment_method') }}</label>
+        <select name="payment_method" data-txn-target="owner-quick-txn-box" data-require-ss="0">
+          <option value="cash">{{ t('method_cash') }}</option>
+          <option value="upi">{{ t('method_upi') }}</option>
+          <option value="bank_transfer">{{ t('method_bank_transfer') }}</option>
+          <option value="other">{{ t('method_other') }}</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>{{ t('reference_note') }}</label>
+        <input name="reference_note" type="text">
+      </div>
+    </div>
+    <div id="owner-quick-txn-box" style="display:none;">
+      <div class="grid-2">
+        <div class="form-group">
+          <label>{{ t('transaction_id') }} *</label>
+          <input name="transaction_id" type="text" data-txn-id="1">
+        </div>
+        <div class="form-group">
+          <label>{{ t('payment_screenshot') }}</label>
+          <input name="screenshot_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" data-txn-ss="1">
+        </div>
+      </div>
+    </div>
+    <button type="submit" class="btn btn-success btn-block">{{ t('save') }}</button>
+  </form>
+</div>
+
+<h3 style="margin:10px 0;">{{ 'महीने का हिसाब' if lang == 'hi' else 'Monthly Tenant Status' }}</h3>
+{% for item in tenant_summaries %}
+<div class="tenant-item">
+  <div class="row-between">
+    <div>
+      <strong>{{ item.full_name }}</strong>
+      {% if item.room_number %}({{ item.room_number }}){% endif %}
+      <div class="muted">
+        {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }} &bull;
+        {{ 'मंज़ूर प्राप्त:' if lang == 'hi' else 'Approved Paid:' }} <strong>₹{{ format_inr(item.paid) }}</strong>
+        {% if item.pending_cash > 0 %}
+          &bull; <span class="badge badge-pending">{{ 'नकद मंज़ूरी बाकी:' if lang == 'hi' else 'Cash Pending:' }} ₹{{ format_inr(item.pending_cash) }}</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="inline-actions">
+      <span class="badge badge-{{ item.status }}">{{ t(item.status) }}</span>
+      <a href="/owner/tenants/{{ item.id }}#log-payment" class="btn btn-outline btn-sm">{{ t('edit') }}</a>
+    </div>
+  </div>
+</div>
+{% endfor %}
+
+{% endblock %}

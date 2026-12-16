@@ -1,0 +1,224 @@
+"""Bilingual (English & Hindi) dictionary for non-technical users."""
+
+from typing import Dict
+
+TRANSLATIONS: Dict[str, Dict[str, str]] = {
+    "app_name": {"en": "KirayaSetu", "hi": "किरायासेतु"},
+    "app_tagline": {
+        "en": "Simple Tenant & Rent Register",
+        "hi": "आसान किरायेदार और किराया रजिस्टर",
+    },
+    "lang_en": {"en": "English", "hi": "English"},
+    "lang_hi": {"en": "हिन्दी", "hi": "हिन्दी"},
+    "switch_lang": {"en": "हिन्दी में देखें", "hi": "Switch to English"},
+    "logout": {"en": "Logout", "hi": "लॉग आउट"},
+    "back": {"en": "Back", "hi": "वापस"},
+    "save": {"en": "Save", "hi": "सेव करें"},
+    "submit": {"en": "Submit", "hi": "जमा करें"},
+    "cancel": {"en": "Cancel", "hi": "रद्द करें"},
+    "edit": {"en": "Edit", "hi": "बदलें"},
+    "delete": {"en": "Delete", "hi": "हटाएँ"},
+    "approve": {"en": "Approve", "hi": "मंज़ूर करें"},
+    "reject": {"en": "Reject", "hi": "अस्वीकार करें"},
+    "view_doc": {"en": "View File", "hi": "फ़ाइल देखें"},
+    "no_doc": {"en": "Not uploaded", "hi": "अपलोड नहीं है"},
+    "call_now": {"en": "Call", "hi": "कॉल करें"},
+    "search": {"en": "Search", "hi": "खोजें"},
+    "filter": {"en": "Filter", "hi": "फ़िल्टर"},
+    "all": {"en": "All", "hi": "सभी"},
+    "file_rule_hint": {
+        "en": "Only JPG or PDF allowed (max 2 MB)",
+        "hi": "केवल JPG या PDF फ़ाइल (अधिकतम 2 MB)",
+    },
+    # Auth / Login / Registration
+    "login_title": {"en": "Login with Mobile & 4-Digit PIN", "hi": "मोबाइल और 4-अंक पिन से लॉग इन करें"},
+    "mobile_number": {"en": "10-Digit Mobile Number", "hi": "10 अंकों का मोबाइल नंबर"},
+    "pin_4_digit": {"en": "4-Digit PIN", "hi": "4-अंक का पिन"},
+    "login_btn": {"en": "Login", "hi": "लॉग इन करें"},
+    "new_tenant_register": {
+        "en": "New Tenant? Register Here",
+        "hi": "नए किरायेदार हैं? यहाँ रजिस्टर करें",
+    },
+    "owner_register_small_link": {
+        "en": "Owner of property? Register here..",
+        "hi": "संपत्ति के मालिक हैं? यहाँ रजिस्टर करें..",
+    },
+    "owner_register_title": {
+        "en": "Property Owner Registration",
+        "hi": "संपत्ति मालिक पंजीकरण",
+    },
+    "owner_register_desc": {
+        "en": "Register your property. Your Owner account will be activated after Admin approval.",
+        "hi": "अपनी संपत्ति रजिस्टर करें। एडमिन की मंज़ूरी के बाद आपका मालिक खाता शुरू होगा।",
+    },
+    "create_owner_btn": {"en": "Register as Property Owner", "hi": "मालिक के रूप में रजिस्टर करें"},
+    "register_tenant_btn": {"en": "Register as Tenant", "hi": "किरायेदार के रूप में रजिस्टर करें"},
+    "property_name": {"en": "Building / Property Name", "hi": "मकान / बिल्डिंग का नाम"},
+    "property_address": {"en": "Property Address", "hi": "मकान का पता"},
+    "owner_id_label": {"en": "Owner ID", "hi": "मालिक आईडी"},
+    "owner_contact_label": {"en": "Owner Contact", "hi": "मालिक का मोबाइल"},
+    "owner_name_label": {"en": "Owner Name", "hi": "मालिक का नाम"},
+    "subject_to_approval_badge": {
+        "en": "Subject to Owner Approval",
+        "hi": "मालिक की मंज़ूरी के अधीन",
+    },
+    "owner_approval_help": {
+        "en": "For profile or co-resident approval, contact the Owner using the Owner ID & Phone below.",
+        "hi": "प्रोफ़ाइल या नए सदस्य की मंज़ूरी के लिए नीचे दिए गए मालिक आईडी और मोबाइल पर संपर्क करें।",
+    },
+    # Navigation
+    "nav_dashboard": {"en": "Home", "hi": "होम"},
+    "nav_tenants": {"en": "Tenants", "hi": "किरायेदार"},
+    "nav_approvals": {"en": "Approvals", "hi": "मंज़ूरी"},
+    "nav_payments": {"en": "Payments", "hi": "भुगतान"},
+    "nav_members": {"en": "People Living", "hi": "साथ रहने वाले"},
+    "nav_notifications": {"en": "Alerts", "hi": "सूचनाएँ"},
+    "nav_add_tenant": {"en": "+ Add Tenant", "hi": "+ नया किरायेदार"},
+    # Owner Dashboard
+    "total_tenants": {"en": "Total Tenants", "hi": "कुल किरायेदार"},
+    "pending_approvals": {"en": "Pending Approvals", "hi": "मंज़ूरी बाकी"},
+    "collected_this_month": {"en": "Collected This Month", "hi": "इस महीने प्राप्त किराया"},
+    "expected_this_month": {"en": "Expected Monthly Rent", "hi": "कुल मासिक किराया"},
+    "search_placeholder": {
+        "en": "Search by name, room, mobile, or TEN-ID...",
+        "hi": "नाम, कमरा, मोबाइल या ID से खोजें...",
+    },
+    "self_filled": {"en": "Self-Registered", "hi": "स्वयं भरा गया"},
+    "owner_filled": {"en": "Owner-Filled", "hi": "मालिक द्वारा भरा गया"},
+    "entry_mode_label": {"en": "Registration Entry Mode", "hi": "फॉर्म भरने का तरीका"},
+    "owner_filled_opt": {
+        "en": "Filled by Owner (Assisted entry)",
+        "hi": "मालिक द्वारा भरा गया (सहायता से)",
+    },
+    "self_filled_opt": {
+        "en": "Self-filled by Tenant",
+        "hi": "किरायेदार द्वारा स्वयं भरा गया",
+    },
+    # Tenant Fields
+    "full_name": {"en": "Full Name", "hi": "पूरा नाम"},
+    "room_number": {"en": "Room / Flat Number", "hi": "कमरा / फ़्लैट नंबर"},
+    "hometown": {"en": "Hometown / Village", "hi": "मूल निवास / गाँव / शहर"},
+    "last_location": {"en": "Last Location Where Lived", "hi": "पिछला पता (जहाँ पहले रहते थे)"},
+    "aadhaar_number": {"en": "Aadhaar Card Number (12 digits)", "hi": "आधार कार्ड नंबर (12 अंक)"},
+    "aadhaar_upload": {"en": "Upload Aadhaar Card (JPG / PDF, max 2 MB)", "hi": "आधार कार्ड अपलोड करें (JPG / PDF, अधिकतम 2 MB)"},
+    "secondary_id_type": {"en": "Other ID Type (Optional)", "hi": "अन्य पहचान पत्र (वैकल्पिक)"},
+    "secondary_id_number": {"en": "Other ID Number", "hi": "अन्य पहचान पत्र नंबर"},
+    "secondary_id_upload": {"en": "Upload Other ID (JPG / PDF, max 2 MB)", "hi": "अन्य पहचान पत्र अपलोड करें (JPG / PDF, अधिकतम 2 MB)"},
+    "emergency_contact_title": {"en": "Emergency Contact Details", "hi": "आपातकालीन संपर्क (Emergency Contact)"},
+    "emergency_contact_name": {"en": "Emergency Contact Name", "hi": "आपातकालीन संपर्क का नाम"},
+    "emergency_contact_relation": {"en": "Relation (e.g. Brother, Father)", "hi": "रिश्ता (जैसे भाई, पिता)"},
+    "emergency_contact_phone": {"en": "Emergency Contact Mobile (10 digits)", "hi": "आपातकालीन मोबाइल नंबर (10 अंक)"},
+    # Owner POV vs Tenant POV for co-residents
+    "num_people_tenant_pov": {
+        "en": "Number of People Living With You *",
+        "hi": "आपके साथ रहने वाले लोगों की संख्या *",
+    },
+    "num_people_owner_pov": {
+        "en": "Number of People Living With Tenant *",
+        "hi": "किरायेदार के साथ रहने वाले लोगों की संख्या *",
+    },
+    "people_living_with_you": {"en": "People Living With You", "hi": "आपके साथ रहने वाले लोग"},
+    "people_living_with_tenant": {"en": "People Living With Tenant", "hi": "किरायेदार के साथ रहने वाले लोग"},
+    "add_person_tenant_pov": {"en": "Add Person Living With You", "hi": "साथ रहने वाला नया सदस्य जोड़ें"},
+    "add_person_owner_pov": {"en": "Add Person Living With Tenant", "hi": "किरायेदार के साथ रहने वाला सदस्य जोड़ें"},
+    "total_occupants_owner_pov": {"en": "People Living in Tenant Room", "hi": "किरायेदार के कमरे में कुल लोग"},
+    "total_occupants_tenant_pov": {"en": "Total People in Your Room", "hi": "कमरे में कुल लोग"},
+    "monthly_rent": {"en": "Monthly Rent (₹)", "hi": "मासिक किराया (₹)"},
+    "rent_due_day": {"en": "Rent Due Day of Month", "hi": "किराया देने की तारीख (1-28)"},
+    "move_in_date": {"en": "Move-in Date", "hi": "रहने की शुरुआत की तारीख"},
+    "set_login_pin_optional": {
+        "en": "Set 4-Digit Login PIN (Optional for phone access)",
+        "hi": "4-अंक का लॉग इन पिन सेट करें (वैकल्पिक)",
+    },
+    # Statuses
+    "status_approved": {"en": "Approved", "hi": "मंज़ूर"},
+    "status_pending": {"en": "Pending Approval", "hi": "मंज़ूरी बाकी"},
+    "status_rejected": {"en": "Needs Correction", "hi": "सुधार ज़रूरी"},
+    "status_pending_add": {"en": "New Person — Pending Approval", "hi": "नया सदस्य — मंज़ूरी बाकी"},
+    "status_pending_edit": {"en": "Edit — Pending Approval", "hi": "बदलाव — मंज़ूरी बाकी"},
+    "status_pending_remove": {"en": "Removal — Pending Approval", "hi": "हटाना — मंज़ूरी बाकी"},
+    "paid": {"en": "Paid", "hi": "पूरा जमा"},
+    "partial": {"en": "Partial", "hi": "आंशिक जमा"},
+    "unpaid": {"en": "Unpaid", "hi": "बकाया"},
+    # Co-residents
+    "person_name": {"en": "Person Full Name", "hi": "सदस्य का पूरा नाम"},
+    "relation": {"en": "Relation", "hi": "रिश्ता"},
+    "age": {"en": "Age", "hi": "उम्र"},
+    "id_type": {"en": "ID Card Type", "hi": "पहचान पत्र का प्रकार"},
+    "id_number": {"en": "ID Number (Enter manually)", "hi": "पहचान पत्र नंबर (यहाँ लिखें)"},
+    "id_upload": {"en": "Upload ID (JPG / PDF, max 2 MB)", "hi": "पहचान पत्र अपलोड (JPG / PDF, अधिकतम 2 MB)"},
+    "request_remove": {"en": "Request Removal", "hi": "हटाने का अनुरोध करें"},
+    "submit_for_approval": {"en": "Submit for Owner Approval", "hi": "मालिक की मंज़ूरी के लिए भेजें"},
+    # Rent & Notifications
+    "fix_update_rent": {"en": "Fix / Update Monthly Rent", "hi": "मासिक किराया तय / अपडेट करें"},
+    "new_rent_amount": {"en": "New Monthly Rent (₹)", "hi": "नया मासिक किराया (₹)"},
+    "effective_from": {"en": "Effective From", "hi": "लागू होने की तारीख"},
+    "rent_reason": {"en": "Reason / Note (Optional)", "hi": "कारण / नोट (वैकल्पिक)"},
+    "rent_increase_notice": {
+        "en": "Increasing rent will automatically send a notification to the tenant.",
+        "hi": "किराया बढ़ाने पर किरायेदार को अपने-आप सूचना मिल जाएगी।",
+    },
+    "rent_history": {"en": "Rent Change History", "hi": "किराया बदलाव का इतिहास"},
+    "mark_read": {"en": "Got It (Mark Read)", "hi": "पढ़ लिया"},
+    # Payments & 18-minute window
+    "log_payment": {"en": "Log Monthly Payment", "hi": "मासिक किराया भुगतान दर्ज करें"},
+    "billing_month": {"en": "For Month", "hi": "किस महीने का किराया"},
+    "amount_paid": {"en": "Amount Paid (₹)", "hi": "जमा की गई राशि (₹)"},
+    "payment_method": {"en": "Payment Mode", "hi": "भुगतान का तरीका"},
+    "method_cash": {"en": "Cash", "hi": "नकद (Cash)"},
+    "method_upi": {"en": "UPI / PhonePe / GPay", "hi": "यूपीआई (UPI)"},
+    "method_bank_transfer": {"en": "Bank Transfer", "hi": "बैंक ट्रांसफर"},
+    "method_other": {"en": "Other Online / Cheque", "hi": "अन्य ऑनलाइन / चेक"},
+    "payment_date": {"en": "Payment Date", "hi": "भुगतान की तारीख"},
+    "transaction_id": {"en": "Transaction ID / Reference Number", "hi": "ट्रांजैक्शन नंबर (Transaction ID)"},
+    "payment_screenshot": {"en": "Upload Payment Screenshot (JPG / PDF, max 2 MB)", "hi": "भुगतान स्क्रीनशॉट अपलोड (JPG / PDF, अधिकतम 2 MB)"},
+    "view_screenshot": {"en": "View Screenshot", "hi": "स्क्रीनशॉट देखें"},
+    "reference_note": {"en": "Note (Optional)", "hi": "नोट (वैकल्पिक)"},
+    "cash_approval_hint": {
+        "en": "Cash payments remain pending until approved by the Owner. You still have 18 minutes (0.30 hr) to edit.",
+        "hi": "नकद भुगतान मालिक की मंज़ूरी के बाद ही मान्य होगा। आप 18 मिनट (0.30 घंटा) तक सुधार कर सकते हैं।",
+    },
+    "editable_window_hint": {
+        "en": "Note: Once logged, you can edit a payment for 18 minutes (0.30 hr). After 18 minutes, only the Owner can update it.",
+        "hi": "ध्यान दें: भुगतान दर्ज करने के बाद आप केवल 18 मिनट (0.30 घंटा) तक सुधार कर सकते हैं। उसके बाद केवल मालिक ही इसे बदल सकते हैं।",
+    },
+    "locked_owner_only": {
+        "en": "Locked — Only Owner can update",
+        "hi": "लॉक — अब केवल मालिक ही बदल सकते हैं",
+    },
+    "edit_payment": {"en": "Edit Payment", "hi": "भुगतान सुधारें"},
+    # ID Types
+    "id_aadhaar": {"en": "Aadhaar Card", "hi": "आधार कार्ड"},
+    "id_voter_id": {"en": "Voter ID", "hi": "वोटर आईडी"},
+    "id_pan": {"en": "PAN Card", "hi": "पैन कार्ड"},
+    "id_driving_license": {"en": "Driving License", "hi": "ड्राइविंग लाइसेंस"},
+    "id_ration_card": {"en": "Ration Card", "hi": "राशन कार्ड"},
+    "id_passport": {"en": "Passport", "hi": "पासपोर्ट"},
+    "id_birth_certificate": {"en": "Birth Certificate", "hi": "जन्म प्रमाण पत्र"},
+    "id_school_id": {"en": "School / College ID", "hi": "स्कूल / कॉलेज आईडी"},
+    "id_other": {"en": "Other Govt ID", "hi": "अन्य सरकारी पहचान पत्र"},
+}
+
+
+def get_lang(raw: str | None) -> str:
+    return "hi" if raw == "hi" else "en"
+
+
+def t(key: str, lang: str = "en") -> str:
+    lang_code = get_lang(lang)
+    entry = TRANSLATIONS.get(key)
+    if not entry:
+        return key
+    return entry.get(lang_code, entry.get("en", key))
+
+
+def id_type_label(id_type: str | None, lang: str = "en") -> str:
+    if not id_type:
+        return "-"
+    return t(f"id_{id_type}", lang)
+
+
+def payment_method_label(method: str | None, lang: str = "en") -> str:
+    if not method:
+        return "-"
+    return t(f"method_{method}", lang)

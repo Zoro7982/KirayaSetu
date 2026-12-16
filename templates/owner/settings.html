@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card">
+  <div class="row-between" style="margin-bottom:10px;">
+    <h2 class="card-title" style="margin:0;">{{ 'मालिक प्रोफ़ाइल और सेटिंग्स' if lang == 'hi' else 'Owner Profile & Settings' }}</h2>
+    <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+  </div>
+  <div class="alert alert-info" style="font-size:14px;">
+    {{ t('owner_id_label') }}: <strong>{{ owner.owner_code }}</strong>
+  </div>
+  <form method="post" action="/owner/settings">
+    <div class="grid-2">
+      <div class="form-group">
+        <label>{{ t('owner_name_label') }} *</label>
+        <input name="full_name" type="text" required value="{{ owner.full_name }}">
+      </div>
+      <div class="form-group">
+        <label>{{ t('owner_contact_label') }} *</label>
+        <input name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ owner.phone }}">
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label>{{ t('property_name') }}</label>
+        <input name="property_name" type="text" value="{{ owner.property_name }}">
+      </div>
+      <div class="form-group">
+        <label>{{ t('property_address') }}</label>
+        <input name="property_address" type="text" value="{{ owner.property_address }}">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">{{ t('save') }}</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3 class="card-title">{{ '4-अंक का लॉग इन पिन बदलें' if lang == 'hi' else 'Change 4-Digit Login PIN' }}</h3>
+  <form method="post" action="/change-pin" class="grid-3" style="align-items:end;">
+    <div class="form-group" style="margin:0;">
+      <label>{{ 'पुराना पिन' if lang == 'hi' else 'Current PIN' }} *</label>
+      <input name="old_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required>
+    </div>
+    <div class="form-group" style="margin:0;">
+      <label>{{ 'नया 4-अंक पिन' if lang == 'hi' else 'New 4-Digit PIN' }} *</label>
+      <input name="new_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required>
+    </div>
+    <div>
+      <button type="submit" class="btn btn-outline btn-block">{{ t('save') }}</button>
+    </div>
+  </form>
+</div>
+
+{% endblock %}

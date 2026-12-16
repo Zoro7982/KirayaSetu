@@ -1,0 +1,460 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function normalizePhone(raw: unknown): string {
+  const digits = String(raw ?? "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith("0")) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
+function isValidPhone(phone: string): boolean {
+  return /^[0-9]{10}$/.test(phone);
+}
+
+function isValidPin(pin: string): boolean {
+  return /^[0-9]{4}$/.test(pin);
+}
+
+function phoneToEmail(phone: string): string {
+  return `${phone}@kirayasetu.in`;
+}
+
+function pinToPassword(pin: string): string {
+  return `KS#${pin}#PinAuth!2026`;
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+  if (req.method !== "POST") {
+    return json({ error: "Method not allowed" }, 405);
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+
+  if (!supabaseUrl || !serviceKey || !anonKey) {
+    return json({ error: "Server configuration error" }, 500);
+  }
+
+  const admin = createClient(supabaseUrl, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const pub = createClient(supabaseUrl, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: "Invalid JSON payload" }, 400);
+  }
+
+  const action = String(body.action ?? "");
+
+  try {
+    if (action === "check_bootstrap") {
+      const { data: owners, error } = await admin
+        .from("owners")
+        .select("id, owner_code, full_name, property_name")
+        .eq("approval_status", "approved")
+        .order("created_at", { ascending: true });
+      if (error) return json({ error: error.message }, 500);
+      return json({
+        owner_exists: (owners?.length ?? 0) > 0,
+        owners: owners ?? [],
+      });
+    }
+
+    if (action === "check_admin_bootstrap") {
+      const { count, error } = await admin
+        .from("admins")
+        .select("id", { count: "exact", head: true });
+      if (error) return json({ error: error.message }, 500);
+      return json({ admin_exists: (count ?? 0) > 0 });
+    }
+
+    if (action === "register_admin") {
+      const phone = normalizePhone(body.phone);
+      const pin = String(body.pin ?? "").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const lang = body.preferred_language === "hi" ? "hi" : "en";
+
+      if (!fullName) return json({ error: "Full name is required" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number" }, 400);
+      if (!isValidPin(pin)) return json({ error: "PIN must be exactly 4 digits" }, 400);
+
+      const { count, error: countErr } = await admin
+        .from("admins")
+        .select("id", { count: "exact", head: true });
+      if (countErr) return json({ error: countErr.message }, 500);
+      if ((count ?? 0) > 0) {
+        return json({ error: "Admin account already exists. Please login." }, 403);
+      }
+
+      const email = phoneToEmail(phone);
+      const password = pinToPassword(pin);
+
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        app_metadata: { role: "admin" },
+        user_metadata: { full_name: fullName, phone },
+      });
+      if (createErr || !created.user) {
+        return json({ error: createErr?.message ?? "Could not create admin user" }, 400);
+      }
+
+      const { data: adminRow, error: adminErr } = await admin
+        .from("admins")
+        .insert({
+          id: created.user.id,
+          full_name: fullName,
+          phone,
+          preferred_language: lang,
+        })
+        .select("*")
+        .single();
+
+      if (adminErr) {
+        await admin.auth.admin.deleteUser(created.user.id);
+        return json({ error: adminErr.message }, 400);
+      }
+
+      const { data: signedIn, error: signInErr } = await pub.auth.signInWithPassword({ email, password });
+      if (signInErr || !signedIn.session) {
+        return json({ error: signInErr?.message ?? "Admin created; please sign in." }, 400);
+      }
+
+      return json({ session: signedIn.session, role: "admin", admin: adminRow });
+    }
+
+    if (action === "register_owner") {
+      const phone = normalizePhone(body.phone);
+      const pin = String(body.pin ?? "").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const propertyName = String(body.property_name ?? "Rental Property").trim() || "Rental Property";
+      const propertyAddress = String(body.property_address ?? "").trim();
+      const lang = body.preferred_language === "hi" ? "hi" : "en";
+
+      if (!fullName) return json({ error: "Full name is required" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number" }, 400);
+      if (!isValidPin(pin)) return json({ error: "PIN must be exactly 4 digits" }, 400);
+
+      const [{ data: existingOwner }, { data: existingTenant }, { data: existingAdmin }] = await Promise.all([
+        admin.from("owners").select("id").eq("phone", phone).maybeSingle(),
+        admin.from("tenants").select("id").eq("phone", phone).maybeSingle(),
+        admin.from("admins").select("id").eq("phone", phone).maybeSingle(),
+      ]);
+
+      if (existingOwner || existingTenant || existingAdmin) {
+        return json(
+          {
+            error: "This mobile number is already registered. Please login.",
+            error_hi: "यह मोबाइल नंबर पहले से पंजीकृत है। कृपया लॉग इन करें।",
+          },
+          409
+        );
+      }
+
+      const email = phoneToEmail(phone);
+      const password = pinToPassword(pin);
+
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        app_metadata: { role: "owner" },
+        user_metadata: { full_name: fullName, phone },
+      });
+      if (createErr || !created.user) {
+        return json({ error: createErr?.message ?? "Could not create owner user" }, 400);
+      }
+
+      const { data: ownerRow, error: ownerErr } = await admin
+        .from("owners")
+        .insert({
+          id: created.user.id,
+          full_name: fullName,
+          phone,
+          property_name: propertyName,
+          property_address: propertyAddress,
+          preferred_language: lang,
+          approval_status: "pending",
+        })
+        .select("*")
+        .single();
+
+      if (ownerErr) {
+        await admin.auth.admin.deleteUser(created.user.id);
+        return json({ error: ownerErr.message }, 400);
+      }
+
+      const { data: signedIn, error: signInErr } = await pub.auth.signInWithPassword({ email, password });
+      if (signInErr || !signedIn.session) {
+        return json({ error: signInErr?.message ?? "Account created; please sign in." }, 400);
+      }
+
+      return json({ session: signedIn.session, role: "owner", owner: ownerRow });
+    }
+
+    if (action === "register_tenant") {
+      const phone = normalizePhone(body.phone);
+      const pin = String(body.pin ?? "").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const ownerCode = String(body.owner_code ?? "").trim().toUpperCase();
+
+      if (!fullName) return json({ error: "Full name is required" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number" }, 400);
+      if (!isValidPin(pin)) return json({ error: "PIN must be exactly 4 digits" }, 400);
+
+      let targetOwner: { id: string; owner_code: string } | null = null;
+      if (ownerCode) {
+        const { data } = await admin
+          .from("owners")
+          .select("id, owner_code")
+          .eq("owner_code", ownerCode)
+          .eq("approval_status", "approved")
+          .maybeSingle();
+        targetOwner = data;
+      } else {
+        const { data } = await admin
+          .from("owners")
+          .select("id, owner_code")
+          .eq("approval_status", "approved")
+          .order("created_at", { ascending: true })
+          .limit(2);
+        if (data && data.length === 1) {
+          targetOwner = data[0];
+        } else if (data && data.length > 1) {
+          return json({ error: "Please select your Owner ID (e.g. OWN-1001)" }, 400);
+        }
+      }
+
+      if (!targetOwner) {
+        return json(
+          {
+            error: "Approved owner not found. Please ask the property owner to complete registration & admin approval.",
+            error_hi: "मंज़ूर मकान मालिक नहीं मिला। कृपया मकान मालिक से आईडी की पुष्टि करें।",
+          },
+          404
+        );
+      }
+
+      const [{ data: existingOwner }, { data: existingAdmin }] = await Promise.all([
+        admin.from("owners").select("id").eq("phone", phone).maybeSingle(),
+        admin.from("admins").select("id").eq("phone", phone).maybeSingle(),
+      ]);
+      if (existingOwner || existingAdmin) {
+        return json({ error: "This mobile number is already registered." }, 409);
+      }
+
+      const { data: existingTenant } = await admin
+        .from("tenants")
+        .select("id, auth_user_id")
+        .eq("phone", phone)
+        .maybeSingle();
+      if (existingTenant) {
+        return json(
+          {
+            error: existingTenant.auth_user_id
+              ? "Mobile number already registered. Please login."
+              : "Owner has already added your number. Ask Owner for your 4-digit PIN to login.",
+            error_hi: existingTenant.auth_user_id
+              ? "यह मोबाइल नंबर पहले से पंजीकृत है। कृपया लॉग इन करें।"
+              : "मकान मालिक ने आपका नंबर पहले ही जोड़ दिया है। लॉग इन के लिए उनसे 4-अंकीय पिन पूछें।",
+          },
+          409
+        );
+      }
+
+      const email = phoneToEmail(phone);
+      const password = pinToPassword(pin);
+
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        app_metadata: { role: "tenant" },
+        user_metadata: { full_name: fullName, phone, owner_id: targetOwner.id },
+      });
+      if (createErr || !created.user) {
+        return json({ error: createErr?.message ?? "Could not register tenant" }, 400);
+      }
+
+      const { data: signedIn, error: signInErr } = await pub.auth.signInWithPassword({ email, password });
+      if (signInErr || !signedIn.session) {
+        return json({ error: signInErr?.message ?? "Registered; please sign in." }, 400);
+      }
+
+      return json({
+        session: signedIn.session,
+        role: "tenant",
+        owner_id: targetOwner.id,
+        owner_code: targetOwner.owner_code,
+      });
+    }
+
+    if (action === "login") {
+      const phone = normalizePhone(body.phone);
+      const pin = String(body.pin ?? "").trim();
+
+      if (!isValidPhone(phone)) {
+        return json(
+          {
+            error: "Enter a valid 10-digit mobile number",
+            error_hi: "कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें",
+          },
+          400
+        );
+      }
+      if (!isValidPin(pin)) {
+        return json(
+          {
+            error: "PIN must be 4 digits",
+            error_hi: "पिन 4 अंकों का होना चाहिए",
+          },
+          400
+        );
+      }
+
+      const email = phoneToEmail(phone);
+      const password = pinToPassword(pin);
+
+      const { data, error } = await pub.auth.signInWithPassword({ email, password });
+      if (error || !data.session || !data.user) {
+        return json(
+          {
+            error: "Wrong mobile number or 4-digit PIN",
+            error_hi: "गलत मोबाइल नंबर या 4-अंकीय पिन",
+          },
+          401
+        );
+      }
+
+      const role = String(data.user.app_metadata?.role ?? "tenant");
+      return json({ session: data.session, role });
+    }
+
+    if (action === "owner_provision_tenant_login") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "owner") {
+        return json({ error: "Only owner can perform this action" }, 403);
+      }
+
+      const tenantId = String(body.tenant_id ?? "").trim();
+      const phone = normalizePhone(body.phone);
+      const pin = String(body.pin ?? "").trim();
+
+      if (!tenantId) return json({ error: "tenant_id is required" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Valid 10-digit mobile number is required" }, 400);
+      if (!isValidPin(pin)) return json({ error: "PIN must be 4 digits" }, 400);
+
+      const { data: tenant, error: tErr } = await admin
+        .from("tenants")
+        .select("id, owner_id, auth_user_id, full_name")
+        .eq("id", tenantId)
+        .eq("owner_id", userRes.user.id)
+        .maybeSingle();
+      if (tErr || !tenant) return json({ error: "Tenant not found" }, 404);
+
+      const email = phoneToEmail(phone);
+      const password = pinToPassword(pin);
+
+      if (tenant.auth_user_id) {
+        const { error: updErr } = await admin.auth.admin.updateUserById(tenant.auth_user_id, {
+          email,
+          password,
+          email_confirm: true,
+        });
+        if (updErr) return json({ error: updErr.message }, 400);
+
+        await admin.from("tenants").update({ phone }).eq("id", tenant.id);
+        return json({ ok: true, updated: true });
+      } else {
+        const { data: created, error: createErr } = await admin.auth.admin.createUser({
+          email,
+          password,
+          email_confirm: true,
+          app_metadata: { role: "tenant" },
+          user_metadata: { full_name: tenant.full_name, phone },
+        });
+        if (createErr || !created.user) {
+          return json({ error: createErr?.message ?? "Could not create login" }, 400);
+        }
+
+        const { error: linkErr } = await admin
+          .from("tenants")
+          .update({ auth_user_id: created.user.id, phone })
+          .eq("id", tenant.id);
+        if (linkErr) {
+          await admin.auth.admin.deleteUser(created.user.id);
+          return json({ error: linkErr.message }, 400);
+        }
+        return json({ ok: true, created: true });
+      }
+    }
+
+    if (action === "change_pin") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user || !userRes.user.email) {
+        return json({ error: "Invalid session" }, 401);
+      }
+
+      const oldPin = String(body.old_pin ?? "").trim();
+      const newPin = String(body.new_pin ?? "").trim();
+      if (!isValidPin(oldPin) || !isValidPin(newPin)) {
+        return json({ error: "PIN must be 4 digits" }, 400);
+      }
+
+      const { error: checkErr } = await pub.auth.signInWithPassword({
+        email: userRes.user.email,
+        password: pinToPassword(oldPin),
+      });
+      if (checkErr) {
+        return json({ error: "Current PIN is incorrect", error_hi: "मौजूदा पिन गलत है" }, 401);
+      }
+
+      const { error: updErr } = await admin.auth.admin.updateUserById(userRes.user.id, {
+        password: pinToPassword(newPin),
+      });
+      if (updErr) return json({ error: updErr.message }, 400);
+      return json({ ok: true });
+    }
+
+    return json({ error: `Unknown action: ${action}` }, 400);
+  } catch (err) {
+    return json({ error: err instanceof Error ? err.message : "Internal error" }, 500);
+  }
+});

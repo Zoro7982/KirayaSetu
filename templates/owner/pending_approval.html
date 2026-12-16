@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card" style="max-width:560px;margin:0 auto;">
+  <div class="row-between">
+    <h2 class="card-title" style="margin:0;">{{ owner.full_name }} ({{ owner.owner_code }})</h2>
+    <span class="badge badge-{{ owner.approval_status }}">{{ t('status_' ~ owner.approval_status) }}</span>
+  </div>
+  <hr class="divider">
+  {% if owner.approval_status == 'pending' %}
+  <div class="alert alert-warn">
+    {{ 'आपका मालिक खाता एडमिन की मंज़ूरी की प्रतीक्षा में है। मंज़ूरी मिलते ही आप किरायेदार और किराया जोड़ सकेंगे।' if lang == 'hi' else 'Your Property Owner account is pending Admin approval. Once approved by Admin, you can manage tenants and rent here.' }}
+  </div>
+  {% else %}
+  <div class="alert alert-error">
+    {{ 'आपका मालिक खाता एडमिन द्वारा अस्वीकार किया गया है।' if lang == 'hi' else 'Your Property Owner registration was not approved by Admin.' }}
+    {% if owner.approval_note %}<div style="margin-top:6px;">{{ owner.approval_note }}</div>{% endif %}
+  </div>
+  {% endif %}
+  <div class="muted">
+    {{ t('property_name') }}: <strong>{{ owner.property_name }}</strong><br>
+    {{ t('mobile_number') }}: <strong>{{ owner.phone }}</strong>
+  </div>
+</div>
+
+{% endblock %}

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="{{ 'hi' if lang == 'hi' else 'en' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ t('app_name') }} — {{ page_title or t('app_tagline') }}</title>
+  <link rel="stylesheet" href="/static/styles.css?v=3">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <a href="/" class="brand-title">{{ t('app_name') }}</a>
+      <span class="brand-sub">{{ t('app_tagline') }}</span>
+    </div>
+    <div class="topbar-actions">
+      <div class="lang-pill" aria-label="Language">
+        <a href="/set-lang?lang=en&next={{ request.url.path | urlencode }}{% if request.url.query %}%3F{{ request.url.query | urlencode }}{% endif %}"
+           class="{{ 'active' if lang == 'en' else '' }}">EN</a>
+        <a href="/set-lang?lang=hi&next={{ request.url.path | urlencode }}{% if request.url.query %}%3F{{ request.url.query | urlencode }}{% endif %}"
+           class="{{ 'active' if lang == 'hi' else '' }}">हिन्दी</a>
+      </div>
+      {% if user %}
+      <form method="post" action="/logout" style="margin:0">
+        <button type="submit" class="btn btn-sm btn-outline">{{ t('logout') }}</button>
+      </form>
+      {% endif %}
+    </div>
+  </header>
+
+  <main class="container">
+    {% if user and user.role == 'owner' and owner_approved %}
+    <nav class="desktop-nav" aria-label="Owner Navigation">
+      <a href="/owner" class="nav-tab {{ 'active' if active_nav == 'dashboard' else '' }}">{{ t('nav_tenants') }}</a>
+      <a href="/owner/tenants/new" class="nav-tab {{ 'active' if active_nav == 'add_tenant' else '' }}">{{ t('nav_add_tenant') }}</a>
+      <a href="/owner/approvals" class="nav-tab {{ 'active' if active_nav == 'approvals' else '' }}">
+        {{ t('nav_approvals') }}
+        {% if nav_badge and nav_badge > 0 %}<span class="nav-badge">{{ nav_badge }}</span>{% endif %}
+      </a>
+      <a href="/owner/payments" class="nav-tab {{ 'active' if active_nav == 'payments' else '' }}">{{ t('nav_payments') }}</a>
+      <a href="/owner/settings" class="nav-tab {{ 'active' if active_nav == 'settings' else '' }}">{{ 'सेटिंग्स' if lang == 'hi' else 'Settings' }}</a>
+    </nav>
+    {% elif user and user.role == 'tenant' and has_tenant_profile %}
+    <nav class="desktop-nav" aria-label="Tenant Navigation">
+      <a href="/tenant" class="nav-tab {{ 'active' if active_nav == 'dashboard' else '' }}">{{ t('nav_dashboard') }}</a>
+      <a href="/tenant/members" class="nav-tab {{ 'active' if active_nav == 'members' else '' }}">{{ t('nav_members') }}</a>
+      <a href="/tenant/payments" class="nav-tab {{ 'active' if active_nav == 'payments' else '' }}">{{ t('nav_payments') }}</a>
+      <a href="/tenant/notifications" class="nav-tab {{ 'active' if active_nav == 'notifications' else '' }}">
+        {{ t('nav_notifications') }}
+        {% if nav_badge and nav_badge > 0 %}<span class="nav-badge">{{ nav_badge }}</span>{% endif %}
+      </a>
+    </nav>
+    {% elif user and user.role == 'admin' %}
+    <nav class="desktop-nav" aria-label="Admin Navigation">
+      <a href="/admin" class="nav-tab {{ 'active' if active_nav == 'admin_overview' else '' }}">{{ 'एडमिन डैशबोर्ड' if lang == 'hi' else 'Admin Overview' }}</a>
+      <a href="/admin?tab=owners" class="nav-tab {{ 'active' if active_nav == 'admin_owners' else '' }}">{{ 'मालिक' if lang == 'hi' else 'Owners' }}</a>
+      <a href="/admin?tab=tenants" class="nav-tab {{ 'active' if active_nav == 'admin_tenants' else '' }}">{{ 'किरायेदार' if lang == 'hi' else 'Tenants' }}</a>
+      <a href="/admin?tab=payments" class="nav-tab {{ 'active' if active_nav == 'admin_payments' else '' }}">{{ 'भुगतान' if lang == 'hi' else 'Payments' }}</a>
+    </nav>
+    {% endif %}
+
+    {% if flash %}
+    <div class="alert alert-{{ flash.kind }}">{{ flash.text }}</div>
+    {% endif %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  {% if user and user.role == 'owner' and owner_approved %}
+  <nav class="bottom-nav" aria-label="Mobile Owner Navigation">
+    <a href="/owner" class="{{ 'active' if active_nav == 'dashboard' else '' }}">{{ t('nav_tenants') }}</a>
+    <a href="/owner/tenants/new" class="{{ 'active' if active_nav == 'add_tenant' else '' }}">{{ t('nav_add_tenant') }}</a>
+    <a href="/owner/approvals" class="{{ 'active' if active_nav == 'approvals' else '' }}">
+      {{ t('nav_approvals') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
+    </a>
+    <a href="/owner/payments" class="{{ 'active' if active_nav == 'payments' else '' }}">{{ t('nav_payments') }}</a>
+  </nav>
+  {% elif user and user.role == 'tenant' and has_tenant_profile %}
+  <nav class="bottom-nav" aria-label="Mobile Tenant Navigation">
+    <a href="/tenant" class="{{ 'active' if active_nav == 'dashboard' else '' }}">{{ t('nav_dashboard') }}</a>
+    <a href="/tenant/members" class="{{ 'active' if active_nav == 'members' else '' }}">{{ t('nav_members') }}</a>
+    <a href="/tenant/payments" class="{{ 'active' if active_nav == 'payments' else '' }}">{{ t('nav_payments') }}</a>
+    <a href="/tenant/notifications" class="{{ 'active' if active_nav == 'notifications' else '' }}">
+      {{ t('nav_notifications') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
+    </a>
+  </nav>
+  {% endif %}
+
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>

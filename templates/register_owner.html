@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card" style="max-width:540px;margin:0 auto;">
+  <div class="row-between" style="margin-bottom:8px;">
+    <h2 class="card-title" style="margin:0;">{{ t('owner_register_title') }}</h2>
+    <a href="/login" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+  </div>
+  <p class="muted">{{ t('owner_register_desc') }}</p>
+
+  <form method="post" action="/register-owner">
+    <div class="form-group">
+      <label for="owner_name">{{ t('owner_name_label') }} *</label>
+      <input id="owner_name" name="full_name" type="text" required placeholder="{{ 'जैसे: रमेश कुमार' if lang == 'hi' else 'e.g. Ramesh Kumar' }}">
+    </div>
+    <div class="form-group">
+      <label for="owner_phone">{{ t('mobile_number') }} *</label>
+      <input id="owner_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+    </div>
+    <div class="form-group">
+      <label for="owner_pin">{{ t('pin_4_digit') }} *</label>
+      <input id="owner_pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="4 digits">
+    </div>
+    <div class="form-group">
+      <label for="prop_name">{{ t('property_name') }} *</label>
+      <input id="prop_name" name="property_name" type="text" required placeholder="{{ 'जैसे: शांति निवास' if lang == 'hi' else 'e.g. Shanti Niwas' }}">
+    </div>
+    <div class="form-group">
+      <label for="prop_addr">{{ t('property_address') }}</label>
+      <input id="prop_addr" name="property_address" type="text" placeholder="{{ 'पूरा पता' if lang == 'hi' else 'Full address' }}">
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">{{ t('create_owner_btn') }}</button>
+  </form>
+</div>
+
+{% endblock %}

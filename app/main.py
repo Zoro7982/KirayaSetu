@@ -1,0 +1,2060 @@
+"""KirayaSetu: FastAPI + Jinja2 bilingual (English & Hindi) Tenant & Rent Management app."""
+
+from datetime import date
+import math
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+import uuid
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.datastructures import UploadFile as StarletteUploadFile
+
+from app.dependencies import (
+    FLASH_COOKIE,
+    LANG_COOKIE,
+    CurrentUser,
+    can_edit_payment,
+    clear_session_cookies,
+    current_billing_month,
+    format_inr,
+    get_current_user,
+    get_request_lang,
+    normalize_phone,
+    payment_seconds_remaining,
+    pop_flash,
+    set_flash,
+    set_session_cookies,
+)
+from app.i18n import get_lang, id_type_label, payment_method_label, t
+from app.image_utils import process_id_upload
+from app.supabase_client import SupabaseError, db
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+app = FastAPI(title="KirayaSetu")
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+@app.middleware("http")
+async def static_no_cache_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Rendering, Flash & Upload Helpers
+# ---------------------------------------------------------------------------
+
+def render(
+    request: Request,
+    template_name: str,
+    user: Optional[CurrentUser],
+    lang: str,
+    context: Optional[Dict[str, Any]] = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    ctx: Dict[str, Any] = {
+        "request": request,
+        "user": user,
+        "lang": lang,
+        "t": lambda key: t(key, lang),
+        "id_type_label": lambda code: id_type_label(code, lang),
+        "payment_method_label": lambda code: payment_method_label(code, lang),
+        "format_inr": format_inr,
+        "flash": pop_flash(request, lang),
+        "page_title": "",
+        "active_nav": "",
+        "nav_badge": 0,
+        "has_tenant_profile": False,
+        "owner_approved": False,
+        "today": date.today().isoformat(),
+        "current_month": current_billing_month(),
+    }
+    if context:
+        ctx.update(context)
+
+    response = templates.TemplateResponse(request=request, name=template_name, context=ctx, status_code=status_code)
+    if request.cookies.get(FLASH_COOKIE):
+        response.delete_cookie(FLASH_COOKIE, path="/")
+    if user and user.refreshed_session:
+        set_session_cookies(response, user.refreshed_session, user.role)
+    return response
+
+
+def redirect_with_flash(
+    url: str,
+    kind: str,
+    msg_en: str,
+    msg_hi: str = "",
+    user: Optional[CurrentUser] = None,
+) -> RedirectResponse:
+    resp = RedirectResponse(url=url, status_code=303)
+    set_flash(resp, kind, msg_en, msg_hi or msg_en)
+    if user and user.refreshed_session:
+        set_session_cookies(resp, user.refreshed_session, user.role)
+    return resp
+
+
+async def upload_optional_doc(
+    access_token: str,
+    object_path: str,
+    upload: Optional[UploadFile],
+) -> Optional[str]:
+    if not upload or not getattr(upload, "filename", ""):
+        return None
+    raw = await upload.read()
+    if not raw:
+        return None
+    processed, ct, ext = process_id_upload(raw, upload.content_type or "", upload.filename or "")
+    final_path = f"{object_path}.{ext}"
+    await db.upload_file("tenant-docs", final_path, access_token, processed, ct)
+    return final_path
+
+
+async def parse_and_validate_coresidents(
+    form_data: Any,
+    require_files: bool = True,
+) -> List[Dict[str, Any]]:
+    """Parse dynamic co-resident rows from multipart form data and validate JPG/PDF <= 2MB."""
+    raw_count = str(form_data.get("num_co_residents", "")).strip()
+    if not raw_count.isdigit():
+        raise ValueError("Please enter the number of people living with tenant (0 or more).")
+    count = int(raw_count)
+    if count < 0 or count > 20:
+        raise ValueError("Number of co-residents must be between 0 and 20.")
+    if count == 0:
+        return []
+
+    names = form_data.getlist("member_full_name")
+    relations = form_data.getlist("member_relation")
+    ages = form_data.getlist("member_age")
+    id_types = form_data.getlist("member_id_type")
+    id_numbers = form_data.getlist("member_id_number")
+    id_files = form_data.getlist("member_id_file")
+
+    if len(names) != count or len(relations) != count or len(id_types) != count or len(id_numbers) != count:
+        raise ValueError("Please fill compulsory information for all co-residents.")
+
+    parsed: List[Dict[str, Any]] = []
+    for idx in range(count):
+        m_name = str(names[idx]).strip()
+        m_rel = str(relations[idx]).strip()
+        m_age_raw = str(ages[idx]).strip() if idx < len(ages) else ""
+        m_id_type = str(id_types[idx]).strip()
+        m_id_num = str(id_numbers[idx]).strip()
+        m_file = id_files[idx] if idx < len(id_files) else None
+
+        if not m_name or not m_rel or not m_id_type or not m_id_num:
+            raise ValueError(f"All compulsory fields must be filled for co-resident #{idx + 1}.")
+
+        m_age: Optional[int] = None
+        if m_age_raw:
+            if not m_age_raw.isdigit() or int(m_age_raw) > 120:
+                raise ValueError(f"Invalid age for co-resident #{idx + 1}.")
+            m_age = int(m_age_raw)
+
+        processed_file: Optional[Tuple[bytes, str, str]] = None
+        if isinstance(m_file, (UploadFile, StarletteUploadFile)) and m_file.filename:
+            raw_bytes = await m_file.read()
+            if raw_bytes:
+                processed_file = process_id_upload(raw_bytes, m_file.content_type or "", m_file.filename)
+        if require_files and not processed_file:
+            raise ValueError(f"Compulsory ID upload (JPG or PDF, max 2 MB) is missing for co-resident #{idx + 1}.")
+
+        parsed.append(
+            {
+                "full_name": m_name,
+                "relation": m_rel,
+                "age": m_age,
+                "id_type": m_id_type,
+                "id_number": m_id_num,
+                "file": processed_file,
+            }
+        )
+    return parsed
+
+
+# ---------------------------------------------------------------------------
+# Language & Public / Auth Routes
+# ---------------------------------------------------------------------------
+
+@app.get("/health")
+async def health() -> Dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/set-lang")
+async def set_language(request: Request, lang: str = "en", next: str = "/") -> RedirectResponse:
+    chosen = get_lang(lang)
+    target = next if next.startswith("/") and not next.startswith("//") else "/"
+    resp = RedirectResponse(url=target, status_code=303)
+    resp.set_cookie(LANG_COOKIE, chosen, max_age=60 * 60 * 24 * 365, samesite="lax", path="/")
+
+    user = await get_current_user(request)
+    if user:
+        try:
+            if user.role == "owner":
+                await db.update("owners", user.access_token, {"id": f"eq.{user.user_id}"}, {"preferred_language": chosen}, returning=False)
+            elif user.role == "tenant":
+                await db.update("tenants", user.access_token, {"auth_user_id": f"eq.{user.user_id}"}, {"preferred_language": chosen}, returning=False)
+            elif user.role == "admin":
+                await db.update("admins", user.access_token, {"id": f"eq.{user.user_id}"}, {"preferred_language": chosen}, returning=False)
+        except SupabaseError:
+            pass
+    return resp
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    user = await get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if user.role == "admin":
+        return RedirectResponse(url="/admin", status_code=303)
+    if user.role == "owner":
+        return RedirectResponse(url="/owner", status_code=303)
+    return RedirectResponse(url="/tenant", status_code=303)
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    user = await get_current_user(request)
+    if user:
+        if user.role == "admin":
+            return RedirectResponse(url="/admin", status_code=303)
+        return RedirectResponse(url="/owner" if user.role == "owner" else "/tenant", status_code=303)
+    lang = get_request_lang(request)
+    owners: List[Dict[str, Any]] = []
+    try:
+        boot = await db.invoke_function("auth-pin", {"action": "check_bootstrap"})
+        owners = boot.get("owners", [])
+    except SupabaseError:
+        pass
+    return render(
+        request,
+        "login.html",
+        None,
+        lang,
+        {"page_title": t("login_btn", lang), "owners": owners},
+    )
+
+
+@app.get("/register-owner", response_class=HTMLResponse)
+async def register_owner_page(request: Request):
+    user = await get_current_user(request)
+    if user:
+        return RedirectResponse(url="/", status_code=303)
+    lang = get_request_lang(request)
+    return render(request, "register_owner.html", None, lang, {"page_title": t("owner_register_title", lang)})
+
+
+@app.post("/register-owner")
+async def register_owner(
+    request: Request,
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    pin: str = Form(...),
+    property_name: str = Form("Rental Property"),
+    property_address: str = Form(""),
+):
+    lang = get_request_lang(request)
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "register_owner",
+                "full_name": full_name.strip(),
+                "phone": normalize_phone(phone),
+                "pin": pin.strip(),
+                "property_name": property_name.strip(),
+                "property_address": property_address.strip(),
+                "preferred_language": lang,
+            },
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/register-owner", "error", exc.message, exc.message_hi)
+
+    resp = redirect_with_flash(
+        "/owner",
+        "info",
+        "Owner registration submitted! Waiting for Admin approval.",
+        "मालिक पंजीकरण हो गया! एडमिन की मंज़ूरी की प्रतीक्षा है।",
+    )
+    set_session_cookies(resp, res["session"], "owner")
+    return resp
+
+
+@app.post("/register-tenant")
+async def register_tenant(
+    request: Request,
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    pin: str = Form(...),
+    owner_code: str = Form(""),
+):
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "register_tenant",
+                "full_name": full_name.strip(),
+                "phone": normalize_phone(phone),
+                "pin": pin.strip(),
+                "owner_code": owner_code.strip(),
+            },
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+
+    resp = redirect_with_flash(
+        "/tenant",
+        "success",
+        "Account created! Please fill your details and co-residents below.",
+        "खाता बन गया! कृपया नीचे अपना विवरण और साथ रहने वालों की जानकारी भरें।",
+    )
+    set_session_cookies(resp, res["session"], "tenant")
+    return resp
+
+
+@app.post("/login")
+async def login_submit(
+    request: Request,
+    phone: str = Form(...),
+    pin: str = Form(...),
+):
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "login",
+                "phone": normalize_phone(phone),
+                "pin": pin.strip(),
+            },
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+
+    role = res.get("role", "tenant")
+    if role == "admin":
+        target = "/admin"
+    elif role == "owner":
+        target = "/owner"
+    else:
+        target = "/tenant"
+    resp = RedirectResponse(url=target, status_code=303)
+    set_session_cookies(resp, res["session"], role)
+    return resp
+
+
+@app.post("/logout")
+async def logout() -> RedirectResponse:
+    resp = RedirectResponse(url="/login", status_code=303)
+    clear_session_cookies(resp)
+    return resp
+
+
+@app.get("/docs/{file_path:path}")
+async def serve_private_doc(request: Request, file_path: str):
+    user = await get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        data, content_type = await db.download_file("tenant-docs", file_path, user.access_token)
+        return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=300"})
+    except SupabaseError:
+        return Response(content="Document not found or access denied", status_code=404)
+
+
+# ---------------------------------------------------------------------------
+# Hidden Admin Routes (Not linked anywhere on public UI)
+# ---------------------------------------------------------------------------
+
+@app.get("/ks-admin", response_class=HTMLResponse)
+async def hidden_admin_login_page(request: Request):
+    user = await get_current_user(request)
+    if user and user.role == "admin":
+        return RedirectResponse(url="/admin", status_code=303)
+    lang = get_request_lang(request)
+    admin_exists = True
+    try:
+        boot = await db.invoke_function("auth-pin", {"action": "check_admin_bootstrap"})
+        admin_exists = bool(boot.get("admin_exists", True))
+    except SupabaseError:
+        pass
+    return render(request, "admin/login.html", None, lang, {"page_title": "Admin", "admin_exists": admin_exists})
+
+
+@app.post("/ks-admin/setup")
+async def hidden_admin_setup(
+    request: Request,
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    pin: str = Form(...),
+):
+    lang = get_request_lang(request)
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "register_admin",
+                "full_name": full_name.strip(),
+                "phone": normalize_phone(phone),
+                "pin": pin.strip(),
+                "preferred_language": lang,
+            },
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/ks-admin", "error", exc.message, exc.message_hi)
+
+    resp = redirect_with_flash("/admin", "success", "Admin account ready!", "एडमिन खाता बन गया!")
+    set_session_cookies(resp, res["session"], "admin")
+    return resp
+
+
+@app.post("/ks-admin/login")
+async def hidden_admin_login(
+    request: Request,
+    phone: str = Form(...),
+    pin: str = Form(...),
+):
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {"action": "login", "phone": normalize_phone(phone), "pin": pin.strip()},
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/ks-admin", "error", exc.message, exc.message_hi)
+
+    if res.get("role") != "admin":
+        return redirect_with_flash("/ks-admin", "error", "Only Admin accounts can login here.", "यहाँ केवल एडमिन ही लॉग इन कर सकते हैं।")
+
+    resp = RedirectResponse(url="/admin", status_code=303)
+    set_session_cookies(resp, res["session"], "admin")
+    return resp
+
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_dashboard(request: Request, tab: str = "overview"):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+
+    if tab not in ("overview", "owners", "tenants", "payments"):
+        tab = "overview"
+
+    owners = await db.select("owners", user.access_token, {"order": "created_at.desc"})
+    tenants = await db.select("tenants", user.access_token, {"order": "created_at.desc"})
+    members = await db.select("household_members", user.access_token, {"is_active": "eq.true", "order": "created_at.asc"})
+    payments = await db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "200"})
+
+    owner_map = {o["id"]: o for o in owners}
+    members_by_tenant: Dict[str, List[Dict[str, Any]]] = {}
+    for m in members:
+        members_by_tenant.setdefault(m["tenant_id"], []).append(m)
+
+    tenant_map: Dict[str, Dict[str, Any]] = {}
+    for item in tenants:
+        ow = owner_map.get(item["owner_id"], {})
+        item["owner_name"] = ow.get("full_name", "-")
+        item["owner_code"] = ow.get("owner_code", "-")
+        item["members"] = members_by_tenant.get(item["id"], [])
+        tenant_map[item["id"]] = item
+
+    total_approved_payments = 0.0
+    for p in payments:
+        t_info = tenant_map.get(p["tenant_id"], {})
+        ow_info = owner_map.get(p["owner_id"], {})
+        p["tenant_name"] = t_info.get("full_name", "-")
+        p["owner_code"] = ow_info.get("owner_code", "-")
+        if p.get("approval_status") == "approved":
+            total_approved_payments += float(p.get("amount_paid") or 0)
+
+    pending_owners = [o for o in owners if o.get("approval_status") == "pending"]
+    nav_map = {
+        "overview": "admin_overview",
+        "owners": "admin_owners",
+        "tenants": "admin_tenants",
+        "payments": "admin_payments",
+    }
+
+    return render(
+        request,
+        "admin/dashboard.html",
+        user,
+        user.lang,
+        {
+            "page_title": "Admin Console",
+            "active_nav": nav_map[tab],
+            "tab": tab,
+            "owners": owners,
+            "pending_owners": pending_owners,
+            "tenants": tenants,
+            "payments": payments,
+            "total_approved_payments": total_approved_payments,
+        },
+    )
+
+
+@app.post("/admin/owners/{owner_id}/review")
+async def admin_review_owner(
+    request: Request,
+    owner_id: str,
+    decision: str = Form(...),
+    note: str = Form(""),
+):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    try:
+        await db.rpc("admin_review_owner", user.access_token, {"p_owner_id": owner_id, "p_decision": decision, "p_note": note.strip()})
+    except SupabaseError as exc:
+        return redirect_with_flash("/admin", "error", exc.message, exc.message_hi, user)
+    msg_en = "Owner approved!" if decision == "approve" else "Owner rejected."
+    msg_hi = "मालिक को मंज़ूरी मिल गई!" if decision == "approve" else "मालिक अस्वीकार किया गया।"
+    return redirect_with_flash("/admin", "success", msg_en, msg_hi, user)
+
+
+# ---------------------------------------------------------------------------
+# Owner Routes (Requires Admin Approval)
+# ---------------------------------------------------------------------------
+
+async def _require_owner_profile(request: Request) -> Tuple[Optional[CurrentUser], Optional[Dict[str, Any]]]:
+    user = await get_current_user(request)
+    if not user or user.role != "owner":
+        return None, None
+    owner = await db.select("owners", user.access_token, {"id": f"eq.{user.user_id}"}, single=True)
+    return user, owner
+
+
+async def _owner_pending_count(user: CurrentUser) -> int:
+    tenants = await db.select(
+        "tenants",
+        user.access_token,
+        {"select": "id,approval_status", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true"},
+    )
+    members = await db.select(
+        "household_members",
+        user.access_token,
+        {"select": "id,status", "is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)"},
+    )
+    cash_pending = await db.select(
+        "payments",
+        user.access_token,
+        {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+    )
+    t_pending = sum(1 for x in tenants if x.get("approval_status") == "pending")
+    return t_pending + len(members) + len(cash_pending)
+
+
+@app.get("/owner", response_class=HTMLResponse)
+async def owner_dashboard(
+    request: Request,
+    q: str = "",
+    filter: str = "all",
+    page: int = 1,
+):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner:
+        resp = RedirectResponse(url="/login", status_code=303)
+        clear_session_cookies(resp)
+        return resp
+    if owner.get("approval_status") != "approved":
+        return render(request, "owner/pending_approval.html", user, user.lang, {"page_title": "Pending Approval", "owner": owner, "owner_approved": False})
+
+    lang = user.lang
+    month = current_billing_month()
+    tenants = await db.select(
+        "tenants",
+        user.access_token,
+        {"select": "*", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "order": "room_number.asc,created_at.desc"},
+    )
+    payments = await db.select(
+        "payments",
+        user.access_token,
+        {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{month}"},
+    )
+    pending_members = await db.select(
+        "household_members",
+        user.access_token,
+        {"select": "id", "is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)"},
+    )
+    pending_cash = await db.select(
+        "payments",
+        user.access_token,
+        {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+    )
+
+    paid_by_tenant: Dict[str, float] = {}
+    for p in payments:
+        if p.get("approval_status") == "approved":
+            tid = p["tenant_id"]
+            paid_by_tenant[tid] = paid_by_tenant.get(tid, 0.0) + float(p["amount_paid"])
+
+    expected_month = 0.0
+    collected_month = 0.0
+    pending_approvals = len(pending_members) + len(pending_cash)
+    enriched: List[Dict[str, Any]] = []
+
+    for item in tenants:
+        rent = float(item.get("monthly_rent") or 0)
+        paid = paid_by_tenant.get(item["id"], 0.0)
+        expected_month += rent
+        collected_month += paid
+        if item.get("approval_status") == "pending":
+            pending_approvals += 1
+
+        if rent <= 0 and paid <= 0:
+            m_status = "unpaid"
+        elif paid >= rent and rent > 0:
+            m_status = "paid"
+        elif paid > 0:
+            m_status = "partial"
+        else:
+            m_status = "unpaid"
+
+        item["paid_this_month"] = paid
+        item["month_status"] = m_status
+        enriched.append(item)
+
+    q_clean = q.strip().lower()
+    filtered: List[Dict[str, Any]] = []
+    for item in enriched:
+        if q_clean:
+            hay = " ".join(
+                [
+                    str(item.get("full_name", "")),
+                    str(item.get("room_number", "")),
+                    str(item.get("phone") or ""),
+                    str(item.get("tenant_code", "")),
+                    str(item.get("aadhaar_number", ""))[-4:],
+                ]
+            ).lower()
+            if q_clean not in hay:
+                continue
+        if filter == "pending" and item.get("approval_status") != "pending":
+            continue
+        if filter == "owner_filled" and not item.get("created_by_owner", False):
+            continue
+        if filter == "unpaid" and item["month_status"] == "paid":
+            continue
+        filtered.append(item)
+
+    per_page = 25
+    total_pages = max(1, math.ceil(len(filtered) / per_page))
+    page = max(1, min(page, total_pages))
+    page_items = filtered[(page - 1) * per_page : page * per_page]
+
+    return render(
+        request,
+        "owner/dashboard.html",
+        user,
+        lang,
+        {
+            "page_title": t("nav_tenants", lang),
+            "active_nav": "dashboard",
+            "nav_badge": pending_approvals,
+            "owner_approved": True,
+            "owner": owner,
+            "tenants": page_items,
+            "stats": {
+                "total_tenants": len(tenants),
+                "pending_approvals": pending_approvals,
+                "collected_month": collected_month,
+                "expected_month": expected_month,
+            },
+            "q": q,
+            "f": filter,
+            "page": page,
+            "total_pages": total_pages,
+        },
+    )
+
+
+@app.get("/owner/tenants/new", response_class=HTMLResponse)
+async def owner_new_tenant_page(request: Request):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+    badge = await _owner_pending_count(user)
+    return render(
+        request,
+        "owner/tenant_form.html",
+        user,
+        user.lang,
+        {"page_title": t("nav_add_tenant", user.lang), "active_nav": "add_tenant", "nav_badge": badge, "owner_approved": True, "tenant": None},
+    )
+
+
+@app.post("/owner/tenants/new")
+async def owner_create_tenant(request: Request):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+
+    form = await request.form()
+    entry_mode = str(form.get("entry_mode", "owner"))
+    full_name = str(form.get("full_name", "")).strip()
+    room_number = str(form.get("room_number", "")).strip()
+    phone = str(form.get("phone", "")).strip()
+    login_pin = str(form.get("login_pin", "")).strip()
+    hometown = str(form.get("hometown", "")).strip()
+    last_location = str(form.get("last_location", "")).strip()
+    aadhaar_number = str(form.get("aadhaar_number", ""))
+    aadhaar_file = form.get("aadhaar_file")
+    secondary_id_type = str(form.get("secondary_id_type", "")).strip()
+    secondary_id_number = str(form.get("secondary_id_number", "")).strip()
+    secondary_id_file = form.get("secondary_id_file")
+    emergency_contact_name = str(form.get("emergency_contact_name", "")).strip()
+    emergency_contact_relation = str(form.get("emergency_contact_relation", "")).strip()
+    emergency_contact_phone = str(form.get("emergency_contact_phone", ""))
+    monthly_rent = float(form.get("monthly_rent") or 0)
+    rent_due_day = int(form.get("rent_due_day") or 1)
+    move_in_date = str(form.get("move_in_date", "")).strip()
+
+    aadhaar_digits = "".join(c for c in aadhaar_number if c.isdigit())
+    if len(aadhaar_digits) != 12:
+        return redirect_with_flash("/owner/tenants/new", "error", "Aadhaar number must be 12 digits.", "आधार नंबर 12 अंकों का होना चाहिए।", user)
+
+    em_phone = normalize_phone(emergency_contact_phone)
+    if len(em_phone) != 10:
+        return redirect_with_flash("/owner/tenants/new", "error", "Emergency mobile must be 10 digits.", "आपातकालीन मोबाइल 10 अंकों का होना चाहिए।", user)
+
+    clean_phone = normalize_phone(phone) if phone else None
+    if clean_phone is not None and len(clean_phone) != 10:
+        return redirect_with_flash("/owner/tenants/new", "error", "Tenant mobile must be 10 digits.", "किरायेदार मोबाइल 10 अंकों का होना चाहिए।", user)
+
+    if login_pin and (not login_pin.isdigit() or len(login_pin) != 4 or not clean_phone):
+        return redirect_with_flash("/owner/tenants/new", "error", "Login PIN requires a 10-digit mobile and 4-digit PIN.", "लॉग इन पिन के लिए 10-अंक मोबाइल और 4-अंक पिन जरूरी है।", user)
+
+    try:
+        co_residents = await parse_and_validate_coresidents(form, require_files=True)
+        # Validate primary files upfront
+        a_processed = None
+        if isinstance(aadhaar_file, (UploadFile, StarletteUploadFile)) and aadhaar_file.filename:
+            raw_a = await aadhaar_file.read()
+            if raw_a:
+                a_processed = process_id_upload(raw_a, aadhaar_file.content_type or "", aadhaar_file.filename)
+        s_processed = None
+        if isinstance(secondary_id_file, (UploadFile, StarletteUploadFile)) and secondary_id_file.filename:
+            raw_s = await secondary_id_file.read()
+            if raw_s:
+                s_processed = process_id_upload(raw_s, secondary_id_file.content_type or "", secondary_id_file.filename)
+    except ValueError as v_err:
+        return redirect_with_flash("/owner/tenants/new", "error", str(v_err), str(v_err), user)
+
+    payload = {
+        "owner_id": user.user_id,
+        "is_literate": entry_mode == "self",
+        "created_by_owner": entry_mode != "self",
+        "full_name": full_name,
+        "room_number": room_number,
+        "phone": clean_phone,
+        "hometown": hometown,
+        "last_location": last_location,
+        "aadhaar_number": aadhaar_digits,
+        "secondary_id_type": secondary_id_type or None,
+        "secondary_id_number": secondary_id_number,
+        "emergency_contact_name": emergency_contact_name,
+        "emergency_contact_relation": emergency_contact_relation,
+        "emergency_contact_phone": em_phone,
+        "monthly_rent": max(0, monthly_rent),
+        "rent_due_day": min(28, max(1, rent_due_day)),
+        "approval_status": "approved",
+        "approved_by": user.user_id,
+        "move_in_date": move_in_date or date.today().isoformat(),
+    }
+
+    try:
+        tenant = await db.insert("tenants", user.access_token, payload)
+        tid = tenant["id"]
+
+        doc_updates: Dict[str, Any] = {}
+        if a_processed:
+            p_bytes, p_ct, p_ext = a_processed
+            doc_updates["aadhaar_doc_path"] = await db.upload_file("tenant-docs", f"{tid}/aadhaar_{uuid.uuid4().hex[:8]}.{p_ext}", user.access_token, p_bytes, p_ct)
+        if s_processed:
+            p_bytes, p_ct, p_ext = s_processed
+            doc_updates["secondary_id_doc_path"] = await db.upload_file("tenant-docs", f"{tid}/secondary_{uuid.uuid4().hex[:8]}.{p_ext}", user.access_token, p_bytes, p_ct)
+        if doc_updates:
+            await db.update("tenants", user.access_token, {"id": f"eq.{tid}"}, doc_updates, returning=False)
+
+        for cr in co_residents:
+            member = await db.insert(
+                "household_members",
+                user.access_token,
+                {
+                    "tenant_id": tid,
+                    "full_name": cr["full_name"],
+                    "relation": cr["relation"],
+                    "age": cr["age"],
+                    "id_type": cr["id_type"],
+                    "id_number": cr["id_number"],
+                    "status": "approved",
+                    "reviewed_by": user.user_id,
+                },
+            )
+            if cr["file"]:
+                m_bytes, m_ct, m_ext = cr["file"]
+                m_path = await db.upload_file(
+                    "tenant-docs",
+                    f"{tid}/members/{member['id']}_{uuid.uuid4().hex[:8]}.{m_ext}",
+                    user.access_token,
+                    m_bytes,
+                    m_ct,
+                )
+                await db.update("household_members", user.access_token, {"id": f"eq.{member['id']}"}, {"id_doc_path": m_path}, returning=False)
+
+        if clean_phone and login_pin:
+            await db.invoke_function(
+                "auth-pin",
+                {"action": "owner_provision_tenant_login", "tenant_id": tid, "phone": clean_phone, "pin": login_pin},
+                user.access_token,
+            )
+    except SupabaseError as exc:
+        return redirect_with_flash("/owner/tenants/new", "error", exc.message, exc.message_hi, user)
+
+    return redirect_with_flash(
+        f"/owner/tenants/{tid}",
+        "success",
+        "Tenant and co-residents added successfully!",
+        "किरायेदार और साथ रहने वालों की जानकारी सेव हो गई!",
+        user,
+    )
+
+
+@app.get("/owner/tenants/{tenant_id}", response_class=HTMLResponse)
+async def owner_tenant_detail(request: Request, tenant_id: str):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+
+    tenant = await db.select("tenants", user.access_token, {"id": f"eq.{tenant_id}"}, single=True)
+    if not tenant:
+        return redirect_with_flash("/owner", "error", "Tenant not found.", "किरायेदार नहीं मिला।", user)
+
+    members = await db.select(
+        "household_members",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant_id}", "is_active": "eq.true", "order": "created_at.asc"},
+    )
+    rent_history = await db.select(
+        "rent_history",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant_id}", "order": "created_at.desc", "limit": "20"},
+    )
+    payments = await db.select(
+        "payments",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": "36"},
+    )
+    badge = await _owner_pending_count(user)
+
+    return render(
+        request,
+        "owner/tenant_detail.html",
+        user,
+        user.lang,
+        {
+            "page_title": tenant["full_name"],
+            "active_nav": "dashboard",
+            "nav_badge": badge,
+            "owner_approved": True,
+            "tenant": tenant,
+            "members": members,
+            "rent_history": rent_history,
+            "payments": payments,
+        },
+    )
+
+
+@app.get("/owner/tenants/{tenant_id}/edit", response_class=HTMLResponse)
+async def owner_edit_tenant_page(request: Request, tenant_id: str):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+    tenant = await db.select("tenants", user.access_token, {"id": f"eq.{tenant_id}"}, single=True)
+    if not tenant:
+        return redirect_with_flash("/owner", "error", "Tenant not found.", "किरायेदार नहीं मिला।", user)
+    badge = await _owner_pending_count(user)
+    return render(
+        request,
+        "owner/tenant_form.html",
+        user,
+        user.lang,
+        {"page_title": tenant["full_name"], "active_nav": "dashboard", "nav_badge": badge, "owner_approved": True, "tenant": tenant},
+    )
+
+
+@app.post("/owner/tenants/{tenant_id}/edit")
+async def owner_update_tenant(
+    request: Request,
+    tenant_id: str,
+    entry_mode: str = Form("owner"),
+    full_name: str = Form(...),
+    room_number: str = Form(""),
+    phone: str = Form(""),
+    move_in_date: str = Form(""),
+    hometown: str = Form(...),
+    last_location: str = Form(...),
+    aadhaar_number: str = Form(...),
+    aadhaar_file: Optional[UploadFile] = File(None),
+    secondary_id_type: str = Form(""),
+    secondary_id_number: str = Form(""),
+    secondary_id_file: Optional[UploadFile] = File(None),
+    emergency_contact_name: str = Form(...),
+    emergency_contact_relation: str = Form(""),
+    emergency_contact_phone: str = Form(...),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+
+    aadhaar_digits = "".join(c for c in aadhaar_number if c.isdigit())
+    em_phone = normalize_phone(emergency_contact_phone)
+    clean_phone = normalize_phone(phone) if phone.strip() else None
+
+    if len(aadhaar_digits) != 12 or len(em_phone) != 10 or (clean_phone is not None and len(clean_phone) != 10):
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}/edit", "error", "Check Aadhaar (12 digits) and phone numbers (10 digits).", "कृपया 12-अंक आधार और 10-अंक मोबाइल सही भरें।", user)
+
+    updates: Dict[str, Any] = {
+        "is_literate": entry_mode == "self",
+        "created_by_owner": entry_mode != "self",
+        "full_name": full_name.strip(),
+        "room_number": room_number.strip(),
+        "phone": clean_phone,
+        "hometown": hometown.strip(),
+        "last_location": last_location.strip(),
+        "aadhaar_number": aadhaar_digits,
+        "secondary_id_type": secondary_id_type.strip() or None,
+        "secondary_id_number": secondary_id_number.strip(),
+        "emergency_contact_name": emergency_contact_name.strip(),
+        "emergency_contact_relation": emergency_contact_relation.strip(),
+        "emergency_contact_phone": em_phone,
+    }
+    if move_in_date.strip():
+        updates["move_in_date"] = move_in_date.strip()
+
+    try:
+        a_path = await upload_optional_doc(user.access_token, f"{tenant_id}/aadhaar_{uuid.uuid4().hex[:8]}", aadhaar_file)
+        if a_path:
+            updates["aadhaar_doc_path"] = a_path
+        s_path = await upload_optional_doc(user.access_token, f"{tenant_id}/secondary_{uuid.uuid4().hex[:8]}", secondary_id_file)
+        if s_path:
+            updates["secondary_id_doc_path"] = s_path
+        await db.update("tenants", user.access_token, {"id": f"eq.{tenant_id}"}, updates, returning=False)
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}/edit", "error", str(exc), str(exc), user)
+
+    return redirect_with_flash(f"/owner/tenants/{tenant_id}", "success", "Tenant details updated!", "जानकारी अपडेट हो गई!", user)
+
+
+@app.post("/owner/tenants/{tenant_id}/review")
+async def owner_review_tenant(
+    request: Request,
+    tenant_id: str,
+    decision: str = Form(...),
+    note: str = Form(""),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        await db.rpc("owner_review_tenant", user.access_token, {"p_tenant_id": tenant_id, "p_decision": decision, "p_note": note.strip()})
+    except SupabaseError as exc:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", exc.message, exc.message_hi, user)
+
+    msg_en = "Tenant profile approved!" if decision == "approve" else "Sent back for correction."
+    msg_hi = "किरायेदार प्रोफ़ाइल मंज़ूर हो गई!" if decision == "approve" else "सुधार के लिए वापस भेजा गया।"
+    return redirect_with_flash(f"/owner/tenants/{tenant_id}", "success", msg_en, msg_hi, user)
+
+
+@app.post("/owner/tenants/{tenant_id}/rent")
+async def owner_set_rent(
+    request: Request,
+    tenant_id: str,
+    new_rent: float = Form(...),
+    effective_from: str = Form(""),
+    reason: str = Form(""),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        await db.rpc(
+            "owner_update_rent",
+            user.access_token,
+            {
+                "p_tenant_id": tenant_id,
+                "p_new_rent": max(0, float(new_rent)),
+                "p_effective_from": effective_from.strip() or date.today().isoformat(),
+                "p_reason": reason.strip(),
+            },
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", exc.message, exc.message_hi, user)
+
+    return redirect_with_flash(
+        f"/owner/tenants/{tenant_id}",
+        "success",
+        "Monthly rent updated! Tenant notified if rent increased.",
+        "किराया अपडेट हो गया! किराया बढ़ने पर किरायेदार को सूचना भेज दी गई है।",
+        user,
+    )
+
+
+@app.post("/owner/tenants/{tenant_id}/members")
+async def owner_add_member(
+    request: Request,
+    tenant_id: str,
+    full_name: str = Form(...),
+    relation: str = Form(...),
+    age: str = Form(""),
+    id_type: str = Form(...),
+    id_number: str = Form(...),
+    id_file: Optional[UploadFile] = File(None),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        doc_processed = None
+        if id_file and id_file.filename:
+            raw = await id_file.read()
+            if raw:
+                doc_processed = process_id_upload(raw, id_file.content_type or "", id_file.filename)
+
+        member = await db.insert(
+            "household_members",
+            user.access_token,
+            {
+                "tenant_id": tenant_id,
+                "full_name": full_name.strip(),
+                "relation": relation.strip(),
+                "age": int(age) if age.strip().isdigit() else None,
+                "id_type": id_type,
+                "id_number": id_number.strip(),
+                "status": "approved",
+                "reviewed_by": user.user_id,
+            },
+        )
+        if doc_processed:
+            b, ct, ext = doc_processed
+            doc_path = await db.upload_file("tenant-docs", f"{tenant_id}/members/{member['id']}_{uuid.uuid4().hex[:8]}.{ext}", user.access_token, b, ct)
+            await db.update("household_members", user.access_token, {"id": f"eq.{member['id']}"}, {"id_doc_path": doc_path}, returning=False)
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", str(exc), str(exc), user)
+
+    return redirect_with_flash(f"/owner/tenants/{tenant_id}", "success", "Person added to tenant room.", "सदस्य किरायेदार के कमरे में जोड़ दिया गया।", user)
+
+
+@app.post("/owner/members/{member_id}/review")
+async def owner_review_member(
+    request: Request,
+    member_id: str,
+    decision: str = Form(...),
+    reason: str = Form(""),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    referer = request.headers.get("referer", "")
+    back_url = "/owner/approvals" if "/approvals" in referer else "/owner"
+    try:
+        member = await db.rpc("owner_review_member", user.access_token, {"p_member_id": member_id, "p_decision": decision, "p_reason": reason.strip()})
+        if "/approvals" not in referer and isinstance(member, dict) and member.get("tenant_id"):
+            back_url = f"/owner/tenants/{member['tenant_id']}"
+    except SupabaseError as exc:
+        return redirect_with_flash(back_url, "error", exc.message, exc.message_hi, user)
+
+    return redirect_with_flash(back_url, "success", "Request updated!", "अनुरोध अपडेट हो गया!", user)
+
+
+@app.post("/owner/members/{member_id}/remove")
+async def owner_remove_member(request: Request, member_id: str):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        rows = await db.update("household_members", user.access_token, {"id": f"eq.{member_id}"}, {"is_active": False})
+        tid = rows[0]["tenant_id"] if rows else ""
+        target = f"/owner/tenants/{tid}" if tid else "/owner"
+    except SupabaseError as exc:
+        return redirect_with_flash("/owner", "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(target, "success", "Person removed.", "सदस्य हटा दिया गया।", user)
+
+
+@app.post("/owner/tenants/{tenant_id}/provision-login")
+async def owner_provision_login(
+    request: Request,
+    tenant_id: str,
+    phone: str = Form(...),
+    pin: str = Form(...),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "owner_provision_tenant_login",
+                "tenant_id": tenant_id,
+                "phone": normalize_phone(phone),
+                "pin": pin.strip(),
+            },
+            user.access_token,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(f"/owner/tenants/{tenant_id}", "success", "4-digit PIN login updated!", "4-अंक का लॉग इन पिन सेट हो गया!", user)
+
+
+@app.post("/owner/tenants/{tenant_id}/payments")
+async def owner_log_tenant_payment(
+    request: Request,
+    tenant_id: str,
+    billing_month: str = Form(...),
+    amount_paid: float = Form(...),
+    payment_method: str = Form("cash"),
+    payment_date: str = Form(""),
+    transaction_id: str = Form(""),
+    screenshot_file: Optional[UploadFile] = File(None),
+    reference_note: str = Form(""),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        tenant = await db.select("tenants", user.access_token, {"id": f"eq.{tenant_id}", "select": "id,monthly_rent"}, single=True)
+        if not tenant:
+            return redirect_with_flash("/owner", "error", "Tenant not found.", "किरायेदार नहीं मिला।", user)
+
+        txn_id = "" if payment_method == "cash" else transaction_id.strip()
+        ss_path = None
+        if payment_method != "cash":
+            if not txn_id:
+                return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "error", "Transaction ID is required for non-cash payments.", "ऑनलाइन भुगतान के लिए ट्रांजैक्शन नंबर जरूरी है।", user)
+            ss_path = await upload_optional_doc(user.access_token, f"{tenant_id}/payments/{uuid.uuid4().hex[:10]}", screenshot_file)
+
+        await db.insert(
+            "payments",
+            user.access_token,
+            {
+                "tenant_id": tenant_id,
+                "owner_id": user.user_id,
+                "billing_month": billing_month.strip(),
+                "expected_rent": float(tenant.get("monthly_rent") or 0),
+                "amount_paid": float(amount_paid),
+                "payment_method": payment_method,
+                "payment_date": payment_date.strip() or date.today().isoformat(),
+                "transaction_id": txn_id,
+                "screenshot_path": ss_path,
+                "reference_note": reference_note.strip(),
+                "logged_by_user_id": user.user_id,
+                "logged_by_role": "owner",
+            },
+        )
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "error", str(exc), str(exc), user)
+    return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "success", "Payment recorded!", "भुगतान दर्ज हो गया!", user)
+
+
+@app.post("/owner/payments/{payment_id}/review")
+async def owner_review_payment(
+    request: Request,
+    payment_id: str,
+    decision: str = Form(...),
+    note: str = Form(""),
+    redirect_to: str = Form("/owner/approvals"),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    target = redirect_to if redirect_to.startswith("/") else "/owner/approvals"
+    try:
+        await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": note.strip()})
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    msg_en = "Cash payment approved!" if decision == "approve" else "Cash payment rejected."
+    msg_hi = "नकद भुगतान मंज़ूर हो गया!" if decision == "approve" else "नकद भुगतान अस्वीकार किया गया।"
+    return redirect_with_flash(target, "success", msg_en, msg_hi, user)
+
+
+@app.post("/owner/payments/{payment_id}/update")
+async def owner_update_payment(
+    request: Request,
+    payment_id: str,
+    amount_paid: float = Form(...),
+    payment_method: str = Form("cash"),
+    redirect_to: str = Form("/owner/payments"),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    target = redirect_to if redirect_to.startswith("/") else "/owner/payments"
+    try:
+        await db.update(
+            "payments",
+            user.access_token,
+            {"id": f"eq.{payment_id}"},
+            {"amount_paid": float(amount_paid), "payment_method": payment_method},
+            returning=False,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(target, "success", "Payment updated by Owner!", "भुगतान अपडेट हो गया!", user)
+
+
+@app.get("/owner/approvals", response_class=HTMLResponse)
+async def owner_approvals_page(request: Request):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+
+    tenants = await db.select(
+        "tenants",
+        user.access_token,
+        {"select": "*", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true"},
+    )
+    tenant_map = {item["id"]: item for item in tenants}
+    pending_tenants = [item for item in tenants if item.get("approval_status") == "pending"]
+
+    pending_members = await db.select(
+        "household_members",
+        user.access_token,
+        {"is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)", "order": "created_at.asc"},
+    )
+    for pm in pending_members:
+        t_info = tenant_map.get(pm["tenant_id"], {})
+        pm["tenant_name"] = t_info.get("full_name", "")
+        pm["tenant_room"] = t_info.get("room_number", "")
+
+    pending_cash_payments = await db.select(
+        "payments",
+        user.access_token,
+        {"owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending", "order": "created_at.asc"},
+    )
+    for cp in pending_cash_payments:
+        t_info = tenant_map.get(cp["tenant_id"], {})
+        cp["tenant_name"] = t_info.get("full_name", "")
+        cp["tenant_room"] = t_info.get("room_number", "")
+
+    badge = len(pending_tenants) + len(pending_members) + len(pending_cash_payments)
+    return render(
+        request,
+        "owner/approvals.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("nav_approvals", user.lang),
+            "active_nav": "approvals",
+            "nav_badge": badge,
+            "owner_approved": True,
+            "pending_tenants": pending_tenants,
+            "pending_members": pending_members,
+            "pending_cash_payments": pending_cash_payments,
+        },
+    )
+
+
+@app.get("/owner/payments", response_class=HTMLResponse)
+async def owner_payments_page(request: Request, month: str = ""):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+    billing_month = month.strip() or current_billing_month()
+
+    tenants = await db.select(
+        "tenants",
+        user.access_token,
+        {"select": "id,full_name,room_number,tenant_code,monthly_rent", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "order": "room_number.asc,full_name.asc"},
+    )
+    payments = await db.select(
+        "payments",
+        user.access_token,
+        {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{billing_month}"},
+    )
+    paid_map: Dict[str, float] = {}
+    pending_cash_map: Dict[str, float] = {}
+    for p in payments:
+        if p.get("approval_status") == "approved":
+            paid_map[p["tenant_id"]] = paid_map.get(p["tenant_id"], 0.0) + float(p["amount_paid"])
+        elif p.get("approval_status") == "pending":
+            pending_cash_map[p["tenant_id"]] = pending_cash_map.get(p["tenant_id"], 0.0) + float(p["amount_paid"])
+
+    total_expected = 0.0
+    total_collected = 0.0
+    summaries: List[Dict[str, Any]] = []
+    for item in tenants:
+        rent = float(item.get("monthly_rent") or 0)
+        paid = paid_map.get(item["id"], 0.0)
+        p_cash = pending_cash_map.get(item["id"], 0.0)
+        total_expected += rent
+        total_collected += paid
+        if paid >= rent and rent > 0:
+            st = "paid"
+        elif paid > 0:
+            st = "partial"
+        else:
+            st = "unpaid"
+        summaries.append({**item, "paid": paid, "pending_cash": p_cash, "status": st})
+
+    badge = await _owner_pending_count(user)
+    return render(
+        request,
+        "owner/payments.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("nav_payments", user.lang),
+            "active_nav": "payments",
+            "nav_badge": badge,
+            "owner_approved": True,
+            "billing_month": billing_month,
+            "total_expected": total_expected,
+            "total_collected": total_collected,
+            "tenant_summaries": summaries,
+        },
+    )
+
+
+@app.post("/owner/payments/log")
+async def owner_payments_quick_log(
+    request: Request,
+    tenant_id: str = Form(...),
+    billing_month: str = Form(...),
+    amount_paid: float = Form(...),
+    payment_method: str = Form("cash"),
+    transaction_id: str = Form(""),
+    screenshot_file: Optional[UploadFile] = File(None),
+    reference_note: str = Form(""),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        tenant = await db.select("tenants", user.access_token, {"id": f"eq.{tenant_id}", "select": "id,monthly_rent"}, single=True)
+        if not tenant:
+            return redirect_with_flash("/owner/payments", "error", "Tenant not found.", "किरायेदार नहीं मिला।", user)
+        txn_id = "" if payment_method == "cash" else transaction_id.strip()
+        ss_path = None
+        if payment_method != "cash":
+            if not txn_id:
+                return redirect_with_flash(f"/owner/payments?month={billing_month}", "error", "Transaction ID is required for non-cash payments.", "ऑनलाइन भुगतान के लिए ट्रांजैक्शन नंबर जरूरी है।", user)
+            ss_path = await upload_optional_doc(user.access_token, f"{tenant_id}/payments/{uuid.uuid4().hex[:10]}", screenshot_file)
+
+        await db.insert(
+            "payments",
+            user.access_token,
+            {
+                "tenant_id": tenant_id,
+                "owner_id": user.user_id,
+                "billing_month": billing_month.strip(),
+                "expected_rent": float(tenant.get("monthly_rent") or 0),
+                "amount_paid": float(amount_paid),
+                "payment_method": payment_method,
+                "payment_date": date.today().isoformat(),
+                "transaction_id": txn_id,
+                "screenshot_path": ss_path,
+                "reference_note": reference_note.strip(),
+                "logged_by_user_id": user.user_id,
+                "logged_by_role": "owner",
+            },
+        )
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash(f"/owner/payments?month={billing_month}", "error", str(exc), str(exc), user)
+    return redirect_with_flash(f"/owner/payments?month={billing_month}", "success", "Payment saved!", "भुगतान दर्ज हो गया!", user)
+
+
+@app.get("/owner/settings", response_class=HTMLResponse)
+async def owner_settings_page(request: Request):
+    user, owner = await _require_owner_profile(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    if not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/owner", status_code=303)
+    badge = await _owner_pending_count(user)
+    return render(
+        request,
+        "owner/settings.html",
+        user,
+        user.lang,
+        {"page_title": "Settings", "active_nav": "settings", "nav_badge": badge, "owner_approved": True, "owner": owner},
+    )
+
+
+@app.post("/owner/settings")
+async def owner_settings_save(
+    request: Request,
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    property_name: str = Form("Rental Property"),
+    property_address: str = Form(""),
+):
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    clean_phone = normalize_phone(phone)
+    if len(clean_phone) != 10:
+        return redirect_with_flash("/owner/settings", "error", "Enter a valid 10-digit phone number.", "सही 10 अंकों का मोबाइल नंबर डालें।", user)
+    try:
+        await db.update(
+            "owners",
+            user.access_token,
+            {"id": f"eq.{user.user_id}"},
+            {
+                "full_name": full_name.strip(),
+                "phone": clean_phone,
+                "property_name": property_name.strip() or "Rental Property",
+                "property_address": property_address.strip(),
+            },
+            returning=False,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/owner/settings", "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash("/owner/settings", "success", "Owner profile updated!", "मालिक की प्रोफ़ाइल अपडेट हो गई!", user)
+
+
+@app.post("/change-pin")
+async def change_user_pin(
+    request: Request,
+    old_pin: str = Form(...),
+    new_pin: str = Form(...),
+):
+    user = await get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    target = "/owner/settings" if user.role == "owner" else "/tenant"
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "change_pin", "old_pin": old_pin.strip(), "new_pin": new_pin.strip()},
+            user.access_token,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(target, "success", "PIN changed successfully!", "पिन सफलतापूर्वक बदल दिया गया!", user)
+
+
+# ---------------------------------------------------------------------------
+# Tenant Routes
+# ---------------------------------------------------------------------------
+
+async def _require_tenant(request: Request) -> Optional[CurrentUser]:
+    user = await get_current_user(request)
+    if not user or user.role != "tenant":
+        return None
+    return user
+
+
+async def _load_tenant_and_owner(user: CurrentUser):
+    tenant = await db.select("tenants", user.access_token, {"auth_user_id": f"eq.{user.user_id}"}, single=True)
+    owner = None
+    unread_count = 0
+    if tenant:
+        owner = await db.select("owners", user.access_token, {"id": f"eq.{tenant['owner_id']}"}, single=True)
+        unread = await db.select(
+            "notifications",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant['id']}", "is_read": "eq.false", "select": "id"},
+        )
+        unread_count = len(unread)
+    else:
+        auth_user = await db.get_auth_user(user.access_token)
+        meta_owner_id = (auth_user.get("user_metadata") or {}).get("owner_id")
+        if meta_owner_id:
+            owner = await db.select("owners", user.access_token, {"id": f"eq.{meta_owner_id}"}, single=True)
+        if not owner:
+            owners = await db.select("owners", user.access_token, {"approval_status": "eq.approved", "limit": "1"})
+            owner = owners[0] if owners else None
+    return tenant, owner, unread_count
+
+
+@app.get("/tenant", response_class=HTMLResponse)
+async def tenant_dashboard(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    tenant, owner, unread_count = await _load_tenant_and_owner(user)
+    if not tenant:
+        auth_user = await db.get_auth_user(user.access_token)
+        default_name = (auth_user.get("user_metadata") or {}).get("full_name", "")
+        return render(
+            request,
+            "tenant/onboarding.html",
+            user,
+            user.lang,
+            {
+                "page_title": "Complete Profile",
+                "has_tenant_profile": False,
+                "tenant": None,
+                "owner": owner,
+                "default_name": default_name,
+            },
+        )
+
+    month = current_billing_month()
+    unread_notifications = await db.select(
+        "notifications",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant['id']}", "is_read": "eq.false", "order": "created_at.desc"},
+    )
+    payments = await db.select(
+        "payments",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant['id']}", "billing_month": f"eq.{month}", "select": "amount_paid,approval_status"},
+    )
+    paid_this_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "approved")
+    pending_cash_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "pending")
+    rent = float(tenant.get("monthly_rent") or 0)
+    if paid_this_month >= rent and rent > 0:
+        month_status = "paid"
+    elif paid_this_month > 0:
+        month_status = "partial"
+    else:
+        month_status = "unpaid"
+
+    return render(
+        request,
+        "tenant/dashboard.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("nav_dashboard", user.lang),
+            "active_nav": "dashboard",
+            "nav_badge": unread_count,
+            "has_tenant_profile": True,
+            "tenant": tenant,
+            "owner": owner,
+            "unread_notifications": unread_notifications,
+            "paid_this_month": paid_this_month,
+            "pending_cash_month": pending_cash_month,
+            "month_status": month_status,
+        },
+    )
+
+
+@app.get("/tenant/profile/edit", response_class=HTMLResponse)
+async def tenant_edit_profile_page(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, owner, unread_count = await _load_tenant_and_owner(user)
+    return render(
+        request,
+        "tenant/onboarding.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("edit", user.lang),
+            "active_nav": "dashboard",
+            "nav_badge": unread_count,
+            "has_tenant_profile": bool(tenant),
+            "tenant": tenant,
+            "owner": owner,
+            "default_name": "",
+        },
+    )
+
+
+@app.post("/tenant/profile")
+async def tenant_save_profile(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    form = await request.form()
+    full_name = str(form.get("full_name", "")).strip()
+    room_number = str(form.get("room_number", "")).strip()
+    hometown = str(form.get("hometown", "")).strip()
+    last_location = str(form.get("last_location", "")).strip()
+    aadhaar_number = str(form.get("aadhaar_number", ""))
+    aadhaar_file = form.get("aadhaar_file")
+    secondary_id_type = str(form.get("secondary_id_type", "")).strip()
+    secondary_id_number = str(form.get("secondary_id_number", "")).strip()
+    secondary_id_file = form.get("secondary_id_file")
+    emergency_contact_name = str(form.get("emergency_contact_name", "")).strip()
+    emergency_contact_relation = str(form.get("emergency_contact_relation", "")).strip()
+    emergency_contact_phone = str(form.get("emergency_contact_phone", ""))
+
+    aadhaar_digits = "".join(c for c in aadhaar_number if c.isdigit())
+    em_phone = normalize_phone(emergency_contact_phone)
+    if len(aadhaar_digits) != 12:
+        return redirect_with_flash("/tenant/profile/edit", "error", "Aadhaar number must be 12 digits.", "आधार नंबर 12 अंकों का होना चाहिए।", user)
+    if len(em_phone) != 10:
+        return redirect_with_flash("/tenant/profile/edit", "error", "Emergency mobile must be 10 digits.", "आपातकालीन मोबाइल 10 अंकों का होना चाहिए।", user)
+
+    existing, owner, _ = await _load_tenant_and_owner(user)
+    if not owner:
+        return redirect_with_flash("/tenant", "error", "Owner account not found.", "मालिक खाता नहीं मिला।", user)
+    err_url = "/tenant" if not existing else "/tenant/profile/edit"
+
+    try:
+        co_residents: List[Dict[str, Any]] = []
+        if not existing:
+            co_residents = await parse_and_validate_coresidents(form, require_files=True)
+
+        a_processed = None
+        if isinstance(aadhaar_file, (UploadFile, StarletteUploadFile)) and aadhaar_file.filename:
+            raw_a = await aadhaar_file.read()
+            if raw_a:
+                a_processed = process_id_upload(raw_a, aadhaar_file.content_type or "", aadhaar_file.filename)
+        elif not existing:
+            return redirect_with_flash(err_url, "error", "Aadhaar card upload (JPG or PDF, max 2 MB) is required.", "आधार कार्ड अपलोड (JPG या PDF, अधिकतम 2 MB) जरूरी है।", user)
+
+        s_processed = None
+        if isinstance(secondary_id_file, (UploadFile, StarletteUploadFile)) and secondary_id_file.filename:
+            raw_s = await secondary_id_file.read()
+            if raw_s:
+                s_processed = process_id_upload(raw_s, secondary_id_file.content_type or "", secondary_id_file.filename)
+    except ValueError as v_err:
+        return redirect_with_flash(err_url, "error", str(v_err), str(v_err), user)
+
+    try:
+        if existing:
+            tid = existing["id"]
+            updates: Dict[str, Any] = {
+                "full_name": full_name,
+                "room_number": room_number,
+                "hometown": hometown,
+                "last_location": last_location,
+                "aadhaar_number": aadhaar_digits,
+                "secondary_id_type": secondary_id_type or None,
+                "secondary_id_number": secondary_id_number,
+                "emergency_contact_name": emergency_contact_name,
+                "emergency_contact_relation": emergency_contact_relation,
+                "emergency_contact_phone": em_phone,
+            }
+            if a_processed:
+                b, ct, ext = a_processed
+                updates["aadhaar_doc_path"] = await db.upload_file("tenant-docs", f"{tid}/aadhaar_{uuid.uuid4().hex[:8]}.{ext}", user.access_token, b, ct)
+            if s_processed:
+                b, ct, ext = s_processed
+                updates["secondary_id_doc_path"] = await db.upload_file("tenant-docs", f"{tid}/secondary_{uuid.uuid4().hex[:8]}.{ext}", user.access_token, b, ct)
+            await db.update("tenants", user.access_token, {"id": f"eq.{tid}"}, updates, returning=False)
+        else:
+            auth_user = await db.get_auth_user(user.access_token)
+            phone = (auth_user.get("user_metadata") or {}).get("phone")
+            if not phone and auth_user.get("email", "").endswith("@kirayasetu.in"):
+                phone = auth_user["email"].split("@")[0]
+
+            created = await db.insert(
+                "tenants",
+                user.access_token,
+                {
+                    "auth_user_id": user.user_id,
+                    "owner_id": owner["id"],
+                    "is_literate": True,
+                    "created_by_owner": False,
+                    "full_name": full_name,
+                    "phone": phone,
+                    "room_number": room_number,
+                    "hometown": hometown,
+                    "last_location": last_location,
+                    "aadhaar_number": aadhaar_digits,
+                    "secondary_id_type": secondary_id_type or None,
+                    "secondary_id_number": secondary_id_number,
+                    "emergency_contact_name": emergency_contact_name,
+                    "emergency_contact_relation": emergency_contact_relation,
+                    "emergency_contact_phone": em_phone,
+                    "monthly_rent": 0,
+                    "approval_status": "pending",
+                    "preferred_language": user.lang,
+                },
+            )
+            tid = created["id"]
+            doc_updates: Dict[str, Any] = {}
+            if a_processed:
+                b, ct, ext = a_processed
+                doc_updates["aadhaar_doc_path"] = await db.upload_file("tenant-docs", f"{tid}/aadhaar_{uuid.uuid4().hex[:8]}.{ext}", user.access_token, b, ct)
+            if s_processed:
+                b, ct, ext = s_processed
+                doc_updates["secondary_id_doc_path"] = await db.upload_file("tenant-docs", f"{tid}/secondary_{uuid.uuid4().hex[:8]}.{ext}", user.access_token, b, ct)
+            if doc_updates:
+                await db.update("tenants", user.access_token, {"id": f"eq.{tid}"}, doc_updates, returning=False)
+
+            for cr in co_residents:
+                member = await db.insert(
+                    "household_members",
+                    user.access_token,
+                    {
+                        "tenant_id": tid,
+                        "full_name": cr["full_name"],
+                        "relation": cr["relation"],
+                        "age": cr["age"],
+                        "id_type": cr["id_type"],
+                        "id_number": cr["id_number"],
+                        "status": "pending_add",
+                    },
+                )
+                if cr["file"]:
+                    mb, mct, mext = cr["file"]
+                    m_path = await db.upload_file("tenant-docs", f"{tid}/members/{member['id']}_{uuid.uuid4().hex[:8]}.{mext}", user.access_token, mb, mct)
+                    await db.update("household_members", user.access_token, {"id": f"eq.{member['id']}"}, {"id_doc_path": m_path}, returning=False)
+    except SupabaseError as exc:
+        return redirect_with_flash("/tenant/profile/edit", "error", exc.message, exc.message_hi, user)
+
+    return redirect_with_flash(
+        "/tenant",
+        "success",
+        "Profile submitted for Owner approval!",
+        "आपकी प्रोफ़ाइल मालिक की मंज़ूरी के लिए भेज दी गई है!",
+        user,
+    )
+
+
+@app.get("/tenant/members", response_class=HTMLResponse)
+async def tenant_members_page(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, owner, unread_count = await _load_tenant_and_owner(user)
+    if not tenant:
+        return RedirectResponse(url="/tenant", status_code=303)
+
+    members = await db.select(
+        "household_members",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant['id']}", "is_active": "eq.true", "order": "created_at.asc"},
+    )
+    return render(
+        request,
+        "tenant/members.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("nav_members", user.lang),
+            "active_nav": "members",
+            "nav_badge": unread_count,
+            "has_tenant_profile": True,
+            "tenant": tenant,
+            "owner": owner,
+            "members": members,
+        },
+    )
+
+
+@app.post("/tenant/members")
+async def tenant_add_member(
+    request: Request,
+    full_name: str = Form(...),
+    relation: str = Form(...),
+    age: str = Form(""),
+    id_type: str = Form(...),
+    id_number: str = Form(...),
+    id_file: UploadFile = File(...),
+):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, _, _ = await _load_tenant_and_owner(user)
+    if not tenant:
+        return RedirectResponse(url="/tenant", status_code=303)
+
+    try:
+        raw = await id_file.read()
+        b, ct, ext = process_id_upload(raw, id_file.content_type or "", id_file.filename or "")
+        member = await db.insert(
+            "household_members",
+            user.access_token,
+            {
+                "tenant_id": tenant["id"],
+                "full_name": full_name.strip(),
+                "relation": relation.strip(),
+                "age": int(age) if age.strip().isdigit() else None,
+                "id_type": id_type,
+                "id_number": id_number.strip(),
+                "status": "pending_add",
+            },
+        )
+        doc_path = await db.upload_file("tenant-docs", f"{tenant['id']}/members/{member['id']}_{uuid.uuid4().hex[:8]}.{ext}", user.access_token, b, ct)
+        await db.update("household_members", user.access_token, {"id": f"eq.{member['id']}"}, {"id_doc_path": doc_path}, returning=False)
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash("/tenant/members", "error", str(exc), str(exc), user)
+
+    return redirect_with_flash("/tenant/members", "success", "Sent to Owner for approval!", "मालिक की मंज़ूरी के लिए भेजा गया!", user)
+
+
+@app.post("/tenant/members/{member_id}/edit")
+async def tenant_edit_member(
+    request: Request,
+    member_id: str,
+    full_name: str = Form(...),
+    relation: str = Form(...),
+    age: str = Form(""),
+    id_type: str = Form(...),
+    id_number: str = Form(...),
+    id_file: Optional[UploadFile] = File(None),
+):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, _, _ = await _load_tenant_and_owner(user)
+    if not tenant:
+        return RedirectResponse(url="/tenant", status_code=303)
+
+    try:
+        proposed: Dict[str, Any] = {
+            "full_name": full_name.strip(),
+            "relation": relation.strip(),
+            "age": age.strip() if age.strip().isdigit() else None,
+            "id_type": id_type,
+            "id_number": id_number.strip(),
+        }
+        doc_path = await upload_optional_doc(
+            user.access_token,
+            f"{tenant['id']}/members/{member_id}_edit_{uuid.uuid4().hex[:8]}",
+            id_file,
+        )
+        if doc_path:
+            proposed["id_doc_path"] = doc_path
+
+        await db.update(
+            "household_members",
+            user.access_token,
+            {"id": f"eq.{member_id}"},
+            {"status": "pending_edit", "pending_payload": proposed},
+            returning=False,
+        )
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash("/tenant/members", "error", str(exc), str(exc), user)
+
+    return redirect_with_flash("/tenant/members", "success", "Changes sent to Owner for approval!", "बदलाव मालिक की मंज़ूरी के लिए भेज दिए गए हैं!", user)
+
+
+@app.post("/tenant/members/{member_id}/request-remove")
+async def tenant_request_remove_member(request: Request, member_id: str):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        await db.update(
+            "household_members",
+            user.access_token,
+            {"id": f"eq.{member_id}"},
+            {"status": "pending_remove"},
+            returning=False,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/tenant/members", "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash("/tenant/members", "success", "Removal request sent to Owner!", "हटाने का अनुरोध मालिक को भेज दिया गया!", user)
+
+
+@app.get("/tenant/payments", response_class=HTMLResponse)
+async def tenant_payments_page(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, _, unread_count = await _load_tenant_and_owner(user)
+    if not tenant:
+        return RedirectResponse(url="/tenant", status_code=303)
+
+    payments = await db.select(
+        "payments",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant['id']}", "order": "created_at.desc", "limit": "50"},
+    )
+    for p in payments:
+        p["seconds_remaining"] = payment_seconds_remaining(p)
+        p["can_edit"] = can_edit_payment(p, "tenant", user.user_id) and p.get("approval_status") != "rejected"
+
+    return render(
+        request,
+        "tenant/payments.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("nav_payments", user.lang),
+            "active_nav": "payments",
+            "nav_badge": unread_count,
+            "has_tenant_profile": True,
+            "tenant": tenant,
+            "payments": payments,
+        },
+    )
+
+
+@app.post("/tenant/payments")
+async def tenant_log_payment(
+    request: Request,
+    billing_month: str = Form(...),
+    amount_paid: float = Form(...),
+    payment_method: str = Form("cash"),
+    payment_date: str = Form(""),
+    transaction_id: str = Form(""),
+    screenshot_file: Optional[UploadFile] = File(None),
+    reference_note: str = Form(""),
+):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, _, _ = await _load_tenant_and_owner(user)
+    if not tenant:
+        return RedirectResponse(url="/tenant", status_code=303)
+
+    try:
+        if payment_method == "cash":
+            txn_id = ""
+            ss_path = None
+        else:
+            txn_id = transaction_id.strip()
+            if not txn_id:
+                return redirect_with_flash("/tenant/payments", "error", "Transaction ID is compulsory for non-cash payments.", "ऑनलाइन भुगतान के लिए ट्रांजैक्शन नंबर जरूरी है।", user)
+            if not screenshot_file or not screenshot_file.filename:
+                return redirect_with_flash("/tenant/payments", "error", "Payment screenshot (JPG or PDF, max 2 MB) is compulsory.", "भुगतान का स्क्रीनशॉट (JPG या PDF, अधिकतम 2 MB) अपलोड करना जरूरी है।", user)
+            ss_path = await upload_optional_doc(user.access_token, f"{tenant['id']}/payments/{uuid.uuid4().hex[:10]}", screenshot_file)
+            if not ss_path:
+                return redirect_with_flash("/tenant/payments", "error", "Payment screenshot is required.", "भुगतान स्क्रीनशॉट जरूरी है।", user)
+
+        await db.insert(
+            "payments",
+            user.access_token,
+            {
+                "tenant_id": tenant["id"],
+                "owner_id": tenant["owner_id"],
+                "billing_month": billing_month.strip(),
+                "expected_rent": float(tenant.get("monthly_rent") or 0),
+                "amount_paid": float(amount_paid),
+                "payment_method": payment_method,
+                "payment_date": payment_date.strip() or date.today().isoformat(),
+                "transaction_id": txn_id,
+                "screenshot_path": ss_path,
+                "reference_note": reference_note.strip(),
+                "logged_by_user_id": user.user_id,
+                "logged_by_role": "tenant",
+            },
+        )
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash("/tenant/payments", "error", str(exc), str(exc), user)
+
+    if payment_method == "cash":
+        return redirect_with_flash(
+            "/tenant/payments",
+            "success",
+            "Cash payment logged (Pending Owner approval). You can edit it for 18 minutes.",
+            "नकद भुगतान दर्ज हो गया (मालिक की मंज़ूरी बाकी)। आप 18 मिनट तक सुधार कर सकते हैं।",
+            user,
+        )
+    return redirect_with_flash(
+        "/tenant/payments",
+        "success",
+        "Payment logged! You have 18 minutes (0.30 hr) to edit if needed.",
+        "भुगतान दर्ज हो गया! गलती होने पर आप अगले 18 मिनट तक इसे बदल सकते हैं।",
+        user,
+    )
+
+
+@app.post("/tenant/payments/{payment_id}/edit")
+async def tenant_edit_payment(
+    request: Request,
+    payment_id: str,
+    amount_paid: float = Form(...),
+    payment_method: str = Form("cash"),
+    transaction_id: str = Form(""),
+    screenshot_file: Optional[UploadFile] = File(None),
+    reference_note: str = Form(""),
+):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    try:
+        existing = await db.select("payments", user.access_token, {"id": f"eq.{payment_id}"}, single=True)
+        if not existing or not can_edit_payment(existing, "tenant", user.user_id) or existing.get("approval_status") == "rejected":
+            return redirect_with_flash(
+                "/tenant/payments",
+                "error",
+                "18-minute edit window has ended. Only the Owner can update this payment.",
+                "18 मिनट का समय पूरा हो चुका है। अब केवल मकान मालिक ही इसे बदल सकते हैं।",
+                user,
+            )
+
+        updates: Dict[str, Any] = {
+            "amount_paid": float(amount_paid),
+            "payment_method": payment_method,
+            "reference_note": reference_note.strip(),
+        }
+        if payment_method == "cash":
+            updates["transaction_id"] = ""
+            updates["screenshot_path"] = None
+        else:
+            txn_id = transaction_id.strip()
+            if not txn_id:
+                return redirect_with_flash("/tenant/payments", "error", "Transaction ID is compulsory for non-cash payments.", "ऑनलाइन भुगतान के लिए ट्रांजैक्शन नंबर जरूरी है।", user)
+            new_ss = await upload_optional_doc(user.access_token, f"{existing['tenant_id']}/payments/{uuid.uuid4().hex[:10]}", screenshot_file)
+            final_ss = new_ss or existing.get("screenshot_path")
+            if not final_ss:
+                return redirect_with_flash("/tenant/payments", "error", "Payment screenshot (JPG or PDF, max 2 MB) is compulsory.", "भुगतान स्क्रीनशॉट (JPG या PDF, अधिकतम 2 MB) जरूरी है।", user)
+            updates["transaction_id"] = txn_id
+            updates["screenshot_path"] = final_ss
+
+        await db.update("payments", user.access_token, {"id": f"eq.{payment_id}"}, updates, returning=False)
+    except (SupabaseError, ValueError) as exc:
+        return redirect_with_flash("/tenant/payments", "error", str(exc), str(exc), user)
+
+    return redirect_with_flash("/tenant/payments", "success", "Payment updated!", "भुगतान सुधार दिया गया!", user)
+
+
+@app.get("/tenant/notifications", response_class=HTMLResponse)
+async def tenant_notifications_page(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    tenant, _, unread_count = await _load_tenant_and_owner(user)
+    if not tenant:
+        return RedirectResponse(url="/tenant", status_code=303)
+
+    notifications = await db.select(
+        "notifications",
+        user.access_token,
+        {"tenant_id": f"eq.{tenant['id']}", "order": "created_at.desc", "limit": "50"},
+    )
+    return render(
+        request,
+        "tenant/notifications.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("nav_notifications", user.lang),
+            "active_nav": "notifications",
+            "nav_badge": unread_count,
+            "has_tenant_profile": True,
+            "notifications": notifications,
+        },
+    )
+
+
+@app.post("/tenant/notifications/{notif_id}/read")
+async def tenant_mark_notification_read(request: Request, notif_id: str):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    referer = request.headers.get("referer", "")
+    target = "/tenant/notifications" if "/notifications" in referer else "/tenant"
+    try:
+        await db.update("notifications", user.access_token, {"id": f"eq.{notif_id}"}, {"is_read": True}, returning=False)
+    except SupabaseError:
+        pass
+    return RedirectResponse(url=target, status_code=303)
