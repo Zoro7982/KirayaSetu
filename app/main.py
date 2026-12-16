@@ -33,9 +33,16 @@ from app.image_utils import process_id_upload
 from app.supabase_client import SupabaseError, db
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-app = FastAPI(title="KirayaSetu")
+app = FastAPI(title="KirayaSetu", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+@app.exception_handler(Exception)
+async def safe_unhandled_exception_handler(request: Request, _exc: Exception) -> Response:
+    lang = get_request_lang(request)
+    msg = "कुछ गलत हो गया। कृपया दोबारा कोशिश करें।" if lang == "hi" else "Something went wrong. Please try again."
+    return Response(content=msg, status_code=500, media_type="text/plain; charset=utf-8")
 
 
 @app.middleware("http")
@@ -363,6 +370,8 @@ async def serve_private_doc(request: Request, file_path: str):
     user = await get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
+    if ".." in file_path or file_path.startswith("/"):
+        return Response(content="Document not found or access denied", status_code=404)
     try:
         data, content_type = await db.download_file("tenant-docs", file_path, user.access_token)
         return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=300"})

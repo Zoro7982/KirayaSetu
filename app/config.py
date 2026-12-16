@@ -1,8 +1,10 @@
 from functools import lru_cache
 import os
+import secrets
 from dotenv import load_dotenv
 
 load_dotenv()
+_EPHEMERAL_SECRET = secrets.token_hex(32)
 
 
 class Settings:
@@ -11,7 +13,7 @@ class Settings:
     def __init__(self) -> None:
         self.supabase_url: str = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.supabase_publishable_key: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
-        self.app_secret_key: str = os.getenv("APP_SECRET_KEY", "kirayasetu-fallback-secret")
+        self.app_secret_key: str = os.getenv("APP_SECRET_KEY") or _EPHEMERAL_SECRET
         self.app_env: str = os.getenv("APP_ENV", "development")
         self.port: int = int(os.getenv("PORT", "8000"))
 

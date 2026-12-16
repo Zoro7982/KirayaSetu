@@ -121,3 +121,12 @@ def test_health_and_language_switch():
     assert js_res.status_code == 200
     assert "renderCoresidentSlots" in js_res.text
     assert "no-cache" in js_res.headers.get("cache-control", "")
+
+
+def test_debug_endpoints_disabled():
+    client = TestClient(app)
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/redoc").status_code == 404
+    docs_res = client.get("/docs/sample.jpg", follow_redirects=False)
+    assert docs_res.status_code == 303
+    assert docs_res.headers.get("location") == "/login"

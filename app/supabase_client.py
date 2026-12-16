@@ -59,7 +59,7 @@ class SupabaseClient:
                 return await client.request(method, url, **kwargs)
         except httpx.HTTPError as exc:
             raise SupabaseError(
-                f"Unable to reach database service: {exc}",
+                "Unable to reach database service. Please try again.",
                 503,
                 "सर्वर से संपर्क नहीं हो पा रहा है। कृपया इंटरनेट जाँचें और दोबारा कोशिश करें।",
             ) from exc
