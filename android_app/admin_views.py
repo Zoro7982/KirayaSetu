@@ -553,14 +553,24 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                 def mutate(c: Dict[str, Any]) -> None:
                     for tn in c["tenants"]:
                         if tn["id"] == tid:
-                            tn["lifecycle_status"] = tn.get("pre_delete_status") or "active"
+                            desired = tn.get("pre_delete_status") or "active"
+                            phone_val = tn.get("phone")
+                            conflict = bool(
+                                desired == "active"
+                                and phone_val
+                                and (
+                                    any(x["id"] != tid and x.get("phone") == phone_val and x.get("lifecycle_status") == "active" for x in c["tenants"])
+                                    or any(o.get("phone") == phone_val for o in c["owners"])
+                                )
+                            )
+                            tn["lifecycle_status"] = "vacated" if conflict else desired
                             tn["is_active"] = tn["lifecycle_status"] == "active"
 
                 _run_optimistic_admin(
                     state,
                     mutate,
                     lambda: state.api.rpc("admin_restore_tenant", state.access_token, {"p_tenant_id": tid}),
-                    "Restoring tenant in background...",
+                    "Restoring tenant (to Old Tenants if phone already active elsewhere)...",
                 )
 
             controls.append(

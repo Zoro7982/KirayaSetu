@@ -168,11 +168,15 @@ def test_vacate_old_tenants_and_delete_routes_require_auth():
     assert client.post("/admin/tenants/t1/review", data={"decision": "approve"}, follow_redirects=False).status_code == 303
     assert client.post("/admin/members/m1/review", data={"decision": "approve"}, follow_redirects=False).status_code == 303
     assert client.post("/admin/payments/p1/review", data={"decision": "approve"}, follow_redirects=False).status_code == 303
+    assert client.post("/tenant/profile/delete", follow_redirects=False).status_code == 303
 
     owner_detail = (BASE_DIR / "templates" / "owner" / "tenant_detail.html").read_text(encoding="utf-8")
     assert "/confirm-vacate" in owner_detail
     assert "/delete" in owner_detail
     assert "delete_tenant_warning" in owner_detail
+    tenant_dash = (BASE_DIR / "templates" / "tenant" / "dashboard.html").read_text(encoding="utf-8")
+    assert "tenant.approval_status != 'approved'" in tenant_dash
+    assert "/tenant/profile/delete" in tenant_dash
     old_tpl = (BASE_DIR / "templates" / "owner" / "old_tenants.html").read_text(encoding="utf-8")
     assert "retention_until" in old_tpl
     admin_tpl = (BASE_DIR / "templates" / "admin" / "dashboard.html").read_text(encoding="utf-8")

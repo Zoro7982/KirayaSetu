@@ -17,12 +17,14 @@ from ui_helpers import (
     AppState,
     PickedDoc,
     card,
+    clear_session,
     int_field,
     make_appbar,
     mount_screen,
     open_doc_url,
     pick_doc,
     show_api_error,
+    show_confirm,
     show_snack,
     status_badge,
     text_field,
@@ -91,6 +93,46 @@ async def _load_tenant_context(state: AppState) -> tuple[Optional[Dict[str, Any]
         if meta_ow:
             owner = await state.api.select("owners", state.access_token, {"id": f"eq.{meta_ow}"}, single=True)
     return tenant, owner
+
+
+def _unapproved_delete_card(state: AppState) -> ft.Container:
+    lang = state.lang
+
+    async def do_self_delete() -> None:
+        try:
+            await state.api.invoke("auth-pin", {"action": "tenant_delete_unapproved_profile"}, state.access_token)
+            await clear_session(state)
+            show_snack(state, "Profile deleted! Register again with any Owner ID.")
+            if state.render_fn:
+                await state.render_fn()
+        except Exception as exc:
+            show_api_error(state, exc)
+
+    return card(
+        [
+            ft.Text(t("tenant_delete_unapproved", lang), weight=ft.FontWeight.BOLD, color=RED),
+            ft.Text(
+                "Before approval, you can delete your profile to switch Owners. Removed once approved." if lang == "en" else "मंज़ूरी मिलने से पहले आप प्रोफ़ाइल हटाकर दूसरा मालिक चुन सकते हैं।",
+                size=12,
+                color=MUTED,
+            ),
+            ft.FilledButton(
+                content=t("tenant_delete_unapproved", lang),
+                bgcolor=RED,
+                color="#FFFFFF",
+                on_click=lambda _: show_confirm(
+                    state,
+                    t("tenant_delete_unapproved", lang),
+                    t("tenant_delete_unapproved_warn", lang),
+                    t("tenant_delete_unapproved", lang),
+                    do_self_delete,
+                    danger=True,
+                ),
+            ),
+        ],
+        bgcolor="#FFF5F5",
+        border_color="#F2B8B5",
+    )
 
 
 async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -> None:
@@ -300,7 +342,7 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
         ]
     )
     appbar = make_appbar(state, t("app_name", lang))
-    mount_screen(state, appbar, ft.ListView(expand=True, spacing=12, controls=[_owner_approval_card(owner, "pending", lang, state), form_card]))
+    mount_screen(state, appbar, ft.ListView(expand=True, spacing=12, controls=[_owner_approval_card(owner, "pending", lang, state), form_card, _unapproved_delete_card(state)]))
 
 
 async def _fetch_tenant_data(state: AppState) -> Dict[str, Any]:
@@ -487,6 +529,8 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
 
             vac_items.extend([vd_f, vr_f, ft.FilledButton(content=t("set_vacate", lang), bgcolor=RED, color="#FFFFFF", on_click=set_vac)])
         controls.append(card(vac_items))
+        if tenant.get("approval_status") != "approved":
+            controls.append(_unapproved_delete_card(state))
 
     elif state.tenant_tab == 1:
         mn = text_field("Member Full Name")

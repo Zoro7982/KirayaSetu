@@ -154,4 +154,19 @@
   {% endif %}
 </div>
 
+{% if tenant.approval_status != 'approved' %}
+<div class="card" style="border-color:#f4b8b5;background:#fff8f8;">
+  <h3 class="card-title" style="color:#c5221f;">{{ t('tenant_delete_unapproved_btn') }}</h3>
+  <p class="muted" style="margin-top:0;">
+    {{ 'यदि आपकी प्रोफ़ाइल अस्वीकार हो गई है या आप मकान मालिक बदलना चाहते हैं, तो मंज़ूरी से पहले अपनी प्रोफ़ाइल हटाकर नए मकान मालिक आईडी से रजिस्टर कर सकते हैं।' if lang == 'hi' else 'Before approval, you can delete your profile and register again under a different Owner ID. This option disappears once approved.' }}
+  </p>
+  <form method="post" action="/tenant/profile/delete">
+    <button type="submit" class="btn btn-danger"
+            onclick="return confirm('{{ t('tenant_delete_unapproved_warning')|e }}');">
+      {{ t('tenant_delete_unapproved_btn') }}
+    </button>
+  </form>
+</div>
+{% endif %}
+
 {% endblock %}

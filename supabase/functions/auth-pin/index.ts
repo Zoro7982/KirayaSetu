@@ -896,6 +896,60 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, deleted_tenants: tenantIds.length, deleted_files: allPaths.length });
     }
 
+    if (action === "tenant_delete_unapproved_profile") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "tenant") {
+        return json({ error: "Only tenant can delete their unapproved profile" }, 403);
+      }
+
+      const { data: tenant, error: tErr } = await admin
+        .from("tenants")
+        .select("id, approval_status, aadhaar_doc_path, secondary_id_doc_path")
+        .eq("auth_user_id", userRes.user.id)
+        .eq("lifecycle_status", "active")
+        .maybeSingle();
+      if (tErr) return json({ error: tErr.message }, 400);
+
+      if (tenant && tenant.approval_status === "approved") {
+        return json(
+          {
+            error: "Approved profiles cannot be deleted by the tenant. Use Room Vacate Notice or contact the Owner.",
+            error_hi: "मंज़ूर हो चुकी प्रोफ़ाइल किरायेदार खुद डिलीट नहीं कर सकते। कृपया कमरा खाली करने की सूचना दें या मकान मालिक से संपर्क करें।",
+          },
+          403
+        );
+      }
+
+      if (tenant) {
+        const [{ data: memRows }, { data: payRows }, listedFiles] = await Promise.all([
+          admin.from("household_members").select("id_doc_path").eq("tenant_id", tenant.id),
+          admin.from("payments").select("screenshot_path").eq("tenant_id", tenant.id),
+          listBucketFiles(admin, "tenant-docs", tenant.id),
+        ]);
+        const pathSet = new Set<string>(listedFiles);
+        if (tenant.aadhaar_doc_path) pathSet.add(tenant.aadhaar_doc_path);
+        if (tenant.secondary_id_doc_path) pathSet.add(tenant.secondary_id_doc_path);
+        for (const m of memRows ?? []) if (m.id_doc_path) pathSet.add(m.id_doc_path);
+        for (const p of payRows ?? []) if (p.screenshot_path) pathSet.add(p.screenshot_path);
+
+        const allPaths = Array.from(pathSet);
+        for (let i = 0; i < allPaths.length; i += 100) {
+          await admin.storage.from("tenant-docs").remove(allPaths.slice(i, i + 100));
+        }
+
+        const { error: delErr } = await admin.from("tenants").delete().eq("id", tenant.id);
+        if (delErr) return json({ error: delErr.message }, 400);
+      }
+
+      await admin.auth.admin.deleteUser(userRes.user.id);
+      return json({ ok: true });
+    }
+
     return json({ error: `Unknown action: ${action}` }, 400);
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : "Internal error" }, 500);

@@ -640,9 +640,17 @@ async def admin_restore_tenant(request: Request, tenant_id: str):
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
-        await db.rpc("admin_restore_tenant", user.access_token, {"p_tenant_id": tenant_id})
+        restored = await db.rpc("admin_restore_tenant", user.access_token, {"p_tenant_id": tenant_id})
     except SupabaseError as exc:
         return redirect_with_flash("/admin?tab=deleted", "error", exc.message, exc.message_hi, user)
+    if isinstance(restored, dict) and restored.get("lifecycle_status") == "vacated":
+        return redirect_with_flash(
+            "/admin?tab=deleted",
+            "info",
+            "Mobile number already active on a new account — restored old record into Owner's Old Tenants (read-only history) with phone number preserved!",
+            "यह मोबाइल नंबर पहले से नए सक्रिय खाते में उपयोग हो रहा है — पुराना रिकॉर्ड और फ़ोन नंबर मालिक के 'पुराने किरायेदार' इतिहास में बहाल कर दिया गया!",
+            user,
+        )
     return redirect_with_flash(
         "/admin?tab=deleted",
         "success",
@@ -2544,3 +2552,27 @@ async def tenant_cancel_vacate(request: Request):
     except SupabaseError as exc:
         return redirect_with_flash("/tenant", "error", exc.message, exc.message_hi, user)
     return redirect_with_flash("/tenant", "success", "Vacate notice cancelled.", "खाली करने की सूचना रद्द की गई।", user)
+
+
+@app.post("/tenant/profile/delete")
+async def tenant_delete_unapproved_profile(request: Request):
+    user = await _require_tenant(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "tenant_delete_unapproved_profile"},
+            user.access_token,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/tenant", "error", exc.message, exc.message_hi, user)
+    resp = redirect_with_flash(
+        "/login",
+        "success",
+        "Unapproved profile deleted! You can now register again with any Owner ID.",
+        "अस्वीकृत/लंबित प्रोफ़ाइल हटा दी गई! अब आप नए मकान मालिक आईडी के साथ फिर से रजिस्टर कर सकते हैं।",
+        user,
+    )
+    clear_session_cookies(resp)
+    return resp

@@ -132,4 +132,19 @@
   </form>
 </div>
 
+{% if not tenant or tenant.approval_status != 'approved' %}
+<div class="card" style="border-color:#f4b8b5;background:#fff8f8;">
+  <h3 class="card-title" style="color:#c5221f;">{{ t('tenant_delete_unapproved_btn') }}</h3>
+  <p class="muted" style="margin-top:0;">
+    {{ 'गलत मकान मालिक चुना गया या प्रोफ़ाइल बदलनी है? मंज़ूरी मिलने से पहले खाता हटाकर नए मकान मालिक के साथ रजिस्टर करें।' if lang == 'hi' else 'Selected the wrong Owner or want to start over? Delete this unapproved account to register again under another Owner ID.' }}
+  </p>
+  <form method="post" action="/tenant/profile/delete">
+    <button type="submit" class="btn btn-danger btn-sm"
+            onclick="return confirm('{{ t('tenant_delete_unapproved_warning')|e }}');">
+      {{ t('tenant_delete_unapproved_btn') }}
+    </button>
+  </form>
+</div>
+{% endif %}
+
 {% endblock %}

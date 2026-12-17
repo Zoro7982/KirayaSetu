@@ -69,6 +69,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "admin_restore_owner": {"en": "Restore Owner", "hi": "मालिक वापस लाएँ"},
     "admin_perm_delete_owner": {"en": "Delete Owner & All Data", "hi": "मालिक व सारा डेटा हटाएँ"},
     "admin_perm_delete_owner_warn": {"en": "CRITICAL WARNING: Permanently deletes this Owner AND ALL linked tenants, co-residents, payments, uploaded files, and login accounts. Cannot be undone!", "hi": "गंभीर चेतावनी: यह मालिक और इनसे जुड़े सभी किरायेदार, सदस्य, भुगतान, अपलोड फ़ाइलें व लॉग इन खाते हमेशा के लिए डिलीट कर देगा!"},
+    "tenant_delete_unapproved": {"en": "Delete Profile & Change Owner", "hi": "प्रोफ़ाइल हटाएँ व मालिक बदलें"},
+    "tenant_delete_unapproved_warn": {"en": "WARNING: Your unapproved profile, uploaded files, and login will be deleted so you can register again under a different Owner ID. Continue?", "hi": "चेतावनी: आपकी लंबित/अस्वीकृत प्रोफ़ाइल, फ़ाइलें व लॉग इन हटा दिया जाएगा ताकि आप नए मकान मालिक आईडी के साथ फिर से रजिस्टर कर सकें।"},
     "approve": {"en": "Approve", "hi": "मंज़ूर"},
     "reject": {"en": "Reject", "hi": "अस्वीकार"},
 }

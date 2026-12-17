@@ -232,6 +232,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "CRITICAL WARNING: This will permanently delete this Owner AND ALL linked tenants, co-residents, payments, rent history, uploaded documents, and login accounts. This cannot be undone!",
         "hi": "गंभीर चेतावनी: इससे यह मालिक और इनसे जुड़े सभी किरायेदार, सह-निवासी, भुगतान, किराया इतिहास, अपलोड दस्तावेज़ व लॉग इन खाते हमेशा के लिए डिलीट हो जाएंगे। इसे वापस नहीं लाया जा सकता!",
     },
+    "tenant_delete_unapproved_btn": {"en": "Delete Profile & Change Owner", "hi": "प्रोफ़ाइल हटाएँ व मकान मालिक बदलें"},
+    "tenant_delete_unapproved_warning": {
+        "en": "Warning: Your unapproved profile, uploaded documents, and login account will be permanently deleted so you can register again under a different Owner ID. Continue?",
+        "hi": "चेतावनी: आपकी लंबित/अस्वीकृत प्रोफ़ाइल, अपलोड दस्तावेज़ और लॉग इन खाता हटा दिया जाएगा ताकि आप नए मकान मालिक आईडी से फिर से पंजीकरण कर सकें। क्या आप आगे बढ़ना चाहते हैं?",
+    },
 }
 
 
