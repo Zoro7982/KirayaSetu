@@ -81,7 +81,7 @@
         '<div class="form-group"><label>' + labels.rel + '</label>' +
           '<input name="member_relation" type="text" required></div>' +
         '<div class="form-group"><label>' + labels.age + '</label>' +
-          '<input name="member_age" type="number" inputmode="numeric" min="0" max="120" required></div>' +
+          '<input name="member_age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" required></div>' +
       '</div>' +
       '<div class="grid-3">' +
         '<div class="form-group"><label>' + labels.idType + '</label>' +
@@ -145,11 +145,33 @@
       var card = createCoresidentCard(container.children.length, labels);
       container.appendChild(card);
       bindFileValidators(card);
+      bindIntegerOnlyInputs(card);
     }
     while (container.children.length > count) {
       container.removeChild(container.lastElementChild);
     }
   }
+
+  function bindIntegerOnlyInputs(root) {
+    (root || document)
+      .querySelectorAll('input[type="number"], input[type="tel"], input[inputmode="numeric"]')
+      .forEach(function (inp) {
+        if (inp.dataset.boundInt) return;
+        inp.dataset.boundInt = "1";
+        inp.addEventListener("keydown", function (e) {
+          if (e.key === "." || e.key === "," || e.key === "e" || e.key === "E" || e.key === "+" || e.key === "-") {
+            e.preventDefault();
+          }
+        });
+        inp.addEventListener("input", function () {
+          var cleaned = inp.value.replace(/\D/g, "");
+          if (inp.value !== cleaned) {
+            inp.value = cleaned;
+          }
+        });
+      });
+  }
+  bindIntegerOnlyInputs(document);
 
   document.querySelectorAll("input[data-coresident-target]").forEach(function (inp) {
     renderCoresidentSlots(inp);

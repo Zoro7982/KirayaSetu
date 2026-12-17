@@ -117,4 +117,41 @@
   </div>
 </div>
 
+<!-- Room Vacate Notice / Request -->
+<div class="card">
+  <h3 class="card-title">{{ t('vacate_title') }}</h3>
+  {% if tenant.vacate_date %}
+    <div class="alert alert-warn">
+      <div>
+        <strong>{{ t('vacate_date') }}:</strong> {{ tenant.vacate_date }}
+        ({{ 'मकान मालिक द्वारा' if tenant.vacate_requested_by == 'owner' and lang == 'hi' else ('आपके द्वारा' if lang == 'hi' else 'requested by ' ~ tenant.vacate_requested_by) }})
+      </div>
+      {% if tenant.vacate_reason %}<div>{{ t('vacate_reason') }}: {{ tenant.vacate_reason }}</div>{% endif %}
+      <div style="margin-top:6px;font-size:13px;">
+        {{ 'खाली करने की तिथि के बाद मकान मालिक पुष्टि करेंगे और आपका लॉग इन खाता बंद हो जाएगा।' if lang == 'hi' else 'After the vacate date, the Owner will confirm your departure and close your login account.' }}
+      </div>
+    </div>
+    <form method="post" action="/tenant/cancel-vacate">
+      <button type="submit" class="btn btn-outline btn-sm">{{ t('cancel_vacate_btn') }}</button>
+    </form>
+  {% else %}
+    <p class="muted">
+      {{ 'यदि आप कमरा खाली करना चाहते हैं, तो तारीख चुनकर मकान मालिक को सूचना भेजें।' if lang == 'hi' else 'If you plan to vacate, select the date below to alert the Owner.' }}
+    </p>
+    <form method="post" action="/tenant/vacate" class="grid-3" style="align-items:end;">
+      <div class="form-group" style="margin:0;">
+        <label>{{ t('vacate_date') }} *</label>
+        <input name="vacate_date" type="date" required value="{{ today }}">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label>{{ t('vacate_reason') }}</label>
+        <input name="vacate_reason" type="text">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-danger btn-block">{{ t('set_vacate_btn') }}</button>
+      </div>
+    </form>
+  {% endif %}
+</div>
+
 {% endblock %}

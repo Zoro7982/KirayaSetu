@@ -1,0 +1,18 @@
+[project]
+name = "kirayasetu"
+version = "1.0.0"
+description = "KirayaSetu - Bilingual Tenant & Rent Management"
+requires-python = ">=3.10"
+dependencies = [
+    "flet>=1.1.0",
+    "httpx>=0.28.0",
+]
+
+[tool.flet]
+org = "com.kirayasetu"
+product = "KirayaSetu"
+company = "KirayaSetu"
+copyright = "2026"
+
+[tool.flet.app]
+path = "."

@@ -16,7 +16,7 @@ from app.dependencies import (
 )
 from app.i18n import TRANSLATIONS, t
 from app.image_utils import process_id_upload
-from app.main import app
+from app.main import app, parse_whole_number
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -117,12 +117,21 @@ def test_health_and_language_switch():
     assert lang_res.status_code == 303
     assert lang_res.cookies.get("ks_lang") == "hi"
 
-    js_res = client.get("/static/app.js?v=4")
+    js_res = client.get("/static/app.js?v=5")
     assert js_res.status_code == 200
     assert "renderCoresidentSlots" in js_res.text
     assert "applyOwnerFilter" in js_res.text
     assert "applyAdminSearch" in js_res.text
+    assert "bindIntegerOnlyInputs" in js_res.text
     assert "no-cache" in js_res.headers.get("cache-control", "")
+
+
+def test_integer_only_number_parsing():
+    assert parse_whole_number("5000", "Rent", minimum=0) == 5000
+    assert parse_whole_number(" 12 ", "Age", minimum=0, maximum=120) == 12
+    for bad in ("5000.5", "10.0", "-5", "1e3", "abc", ""):
+        with pytest.raises(ValueError):
+            parse_whole_number(bad, "Amount", minimum=0)
 
 
 def test_no_030_or_open_buttons():
@@ -142,3 +151,23 @@ def test_debug_endpoints_disabled():
     docs_res = client.get("/docs/sample.jpg", follow_redirects=False)
     assert docs_res.status_code == 303
     assert docs_res.headers.get("location") == "/login"
+
+
+def test_vacate_old_tenants_and_delete_routes_require_auth():
+    client = TestClient(app)
+    assert client.get("/owner/old-tenants", follow_redirects=False).status_code == 303
+    assert client.post("/owner/tenants/t1/vacate", data={"vacate_date": "2026-12-31"}, follow_redirects=False).status_code == 303
+    assert client.post("/owner/tenants/t1/confirm-vacate", follow_redirects=False).status_code == 303
+    assert client.post("/owner/tenants/t1/delete", follow_redirects=False).status_code == 303
+    assert client.post("/tenant/vacate", data={"vacate_date": "2026-12-31"}, follow_redirects=False).status_code == 303
+    assert client.post("/admin/tenants/t1/restore", follow_redirects=False).status_code == 303
+
+    owner_detail = (BASE_DIR / "templates" / "owner" / "tenant_detail.html").read_text(encoding="utf-8")
+    assert "/confirm-vacate" in owner_detail
+    assert "/delete" in owner_detail
+    assert "delete_tenant_warning" in owner_detail
+    old_tpl = (BASE_DIR / "templates" / "owner" / "old_tenants.html").read_text(encoding="utf-8")
+    assert "retention_until" in old_tpl
+    admin_tpl = (BASE_DIR / "templates" / "admin" / "dashboard.html").read_text(encoding="utf-8")
+    assert "deleted_tenants" in admin_tpl
+    assert "/restore" in admin_tpl

@@ -64,7 +64,7 @@
           </div>
           <div class="form-group">
             <label>{{ t('age') }}</label>
-            <input name="age" type="number" inputmode="numeric" min="0" max="120" value="{{ m.age or '' }}">
+            <input name="age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" value="{{ m.age or '' }}">
           </div>
         </div>
         <div class="grid-3">
@@ -112,7 +112,7 @@
       </div>
       <div class="form-group">
         <label for="m_age">{{ t('age') }}</label>
-        <input id="m_age" name="age" type="number" inputmode="numeric" min="0" max="120">
+        <input id="m_age" name="age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120">
       </div>
     </div>
     <div class="grid-3">

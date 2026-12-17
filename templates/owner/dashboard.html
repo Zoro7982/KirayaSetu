@@ -33,6 +33,27 @@
   </div>
 </div>
 
+{% if vacate_alerts %}
+<div class="alert alert-warn">
+  <div style="font-weight:800;margin-bottom:6px;">{{ t('vacate_title') }} ({{ vacate_alerts|length }})</div>
+  {% for vt in vacate_alerts %}
+  <div class="row-between" style="padding:6px 0;border-top:1px solid rgba(0,0,0,0.08);">
+    <div>
+      <strong>{{ vt.full_name }}</strong> ({{ vt.room_number or vt.tenant_code }}) &mdash;
+      {{ t('vacate_date') }}: <strong>{{ vt.vacate_date }}</strong>
+      ({{ 'किरायेदार द्वारा' if vt.vacate_requested_by == 'tenant' and lang == 'hi' else ('मालिक द्वारा' if lang == 'hi' else 'by ' ~ vt.vacate_requested_by) }})
+    </div>
+    <form method="post" action="/owner/tenants/{{ vt.id }}/confirm-vacate" style="margin:0;">
+      <button type="submit" class="btn btn-danger btn-sm"
+              onclick="return confirm('{{ 'पुष्टि करें? किरायेदार का लॉग इन खाता डिलीट हो जाएगा और डेटा 6 महीने तक पुराने किरायेदार में रहेगा।' if lang == 'hi' else 'Confirm tenant has vacated? Their login account will be deleted and data saved in Old Tenants for 6 months.' }}');">
+        {{ t('confirm_vacated_btn') }}
+      </button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
 <div class="card">
   <form class="stack" data-no-reload-search="1">
     <div class="grid-2">
@@ -106,6 +127,9 @@
         <a href="/owner/tenants/{{ item.id }}#log-payment" class="btn btn-outline btn-sm">
           {{ t('log_payment') }}
         </a>
+        {% if item.vacate_date %}
+        <span class="badge badge-pending">{{ t('vacate_date') }}: {{ item.vacate_date }}</span>
+        {% endif %}
       </div>
     </div>
   </div>

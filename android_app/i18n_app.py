@@ -1,0 +1,95 @@
+"""Bilingual (English & Hindi) dictionary for KirayaSetu Android app."""
+
+from typing import Dict
+
+TRANSLATIONS: Dict[str, Dict[str, str]] = {
+    "app_name": {"en": "KirayaSetu", "hi": "किरायासेतु"},
+    "tagline": {"en": "Simple Tenant & Rent Manager", "hi": "आसान किरायेदार और किराया प्रबंधन"},
+    "login": {"en": "Login", "hi": "लॉग इन करें"},
+    "register_tenant": {"en": "Register as Tenant", "hi": "नए किरायेदार? यहाँ रजिस्टर करें"},
+    "owner_reg_link": {"en": "Owner of property? Register here..", "hi": "मकान मालिक हैं? यहाँ रजिस्टर करें.."},
+    "register_owner": {"en": "Property Owner Registration", "hi": "मकान मालिक पंजीकरण"},
+    "logout": {"en": "Logout", "hi": "लॉग आउट"},
+    "mobile": {"en": "10-digit Mobile Number", "hi": "10 अंकों का मोबाइल नंबर"},
+    "pin": {"en": "4-digit PIN", "hi": "4 अंकों का पिन"},
+    "full_name": {"en": "Full Name", "hi": "पूरा नाम"},
+    "property_name": {"en": "House / Building Name", "hi": "मकान / बिल्डिंग का नाम"},
+    "property_addr": {"en": "Property Address", "hi": "मकान का पता"},
+    "select_owner": {"en": "Select Property / Owner", "hi": "मकान / मालिक चुनें"},
+    "hometown": {"en": "Hometown / Village", "hi": "मूल निवास / गाँव"},
+    "last_location": {"en": "Previous Address", "hi": "पिछला पता"},
+    "aadhaar": {"en": "Aadhaar Number (12 digits)", "hi": "आधार नंबर (12 अंक)"},
+    "pick_aadhaar": {"en": "Upload Aadhaar (JPG/PDF <= 2MB)", "hi": "आधार अपलोड (JPG/PDF <= 2MB)"},
+    "sec_id_type": {"en": "Secondary ID (Optional)", "hi": "दूसरा पहचान पत्र (वैकल्पिक)"},
+    "sec_id_num": {"en": "Secondary ID Number", "hi": "दूसरे आईडी का नंबर"},
+    "pick_sec_id": {"en": "Upload Secondary ID (JPG/PDF)", "hi": "दूसरा आईडी अपलोड (JPG/PDF)"},
+    "em_name": {"en": "Emergency Contact Name", "hi": "आपातकालीन संपर्क का नाम"},
+    "em_rel": {"en": "Relation (Father/Brother...)", "hi": "रिश्ता (पिता/भाई...)"},
+    "em_phone": {"en": "Emergency Mobile (10 digits)", "hi": "आपातकालीन मोबाइल (10 अंक)"},
+    "num_people_tenant": {"en": "Number of people living with you (0+)", "hi": "आपके साथ कितने लोग रह रहे हैं (0+)"},
+    "num_people_owner": {"en": "Number of people living with tenant (0+)", "hi": "किरायेदार के साथ कितने लोग रहते हैं (0+)"},
+    "save_submit": {"en": "Save & Submit", "hi": "सेव करें और भेजें"},
+    "room_number": {"en": "Room / Flat Number", "hi": "कमरा / फ्लैट नंबर"},
+    "monthly_rent": {"en": "Monthly Rent (₹)", "hi": "मासिक किराया (₹)"},
+    "rent_due_day": {"en": "Rent Due Day (1-28)", "hi": "किराया तारीख (1-28)"},
+    "subject_to_approval": {"en": "Subject to Owner Approval", "hi": "मकान मालिक की मंज़ूरी के अधीन"},
+    "owner_id": {"en": "Owner ID", "hi": "मालिक आईडी"},
+    "call_owner": {"en": "Call Owner", "hi": "मालिक को कॉल करें"},
+    "nav_tenants": {"en": "Tenants", "hi": "किरायेदार"},
+    "nav_approvals": {"en": "Approvals", "hi": "मंज़ूरी"},
+    "nav_payments": {"en": "Payments", "hi": "भुगतान"},
+    "nav_old_tenants": {"en": "Old Tenants", "hi": "पुराने किरायेदार"},
+    "nav_home": {"en": "Home", "hi": "होम"},
+    "nav_people": {"en": "People", "hi": "सदस्य"},
+    "nav_alerts": {"en": "Alerts", "hi": "सूचनाएं"},
+    "add_tenant": {"en": "+ Add Tenant", "hi": "+ नया किरायेदार जोड़ें"},
+    "search_hint": {"en": "Search name, room, phone...", "hi": "नाम, कमरा, मोबाइल से खोजें..."},
+    "log_payment": {"en": "Log Monthly Payment", "hi": "मासिक किराया दर्ज करें"},
+    "amount_paid": {"en": "Amount Paid (₹ whole number)", "hi": "भुगतान राशि (₹ पूर्ण संख्या)"},
+    "billing_month": {"en": "Month (YYYY-MM)", "hi": "महीना (YYYY-MM)"},
+    "payment_method": {"en": "Mode of Payment", "hi": "भुगतान का तरीका"},
+    "txn_id": {"en": "Transaction ID (Mandatory)", "hi": "ट्रांजैक्शन नंबर (जरूरी)"},
+    "pick_ss": {"en": "Upload Screenshot (JPG/PDF <= 2MB)", "hi": "स्क्रीनशॉट अपलोड (JPG/PDF <= 2MB)"},
+    "note": {"en": "Note (Optional)", "hi": "नोट (वैकल्पिक)"},
+    "edit_18m_note": {"en": "Editable for 18 minutes after logging. Cash stays pending until Owner approval.", "hi": "दर्ज करने के 18 मिनट तक बदलाव संभव है। नकद भुगतान मालिक की मंज़ूरी तक लंबित रहता है।"},
+    "vacate_title": {"en": "Room Vacate Notice", "hi": "कमरा खाली करने की सूचना"},
+    "vacate_date": {"en": "Vacate Date (YYYY-MM-DD)", "hi": "खाली करने की तिथि (YYYY-MM-DD)"},
+    "vacate_reason": {"en": "Reason (Optional)", "hi": "कारण (वैकल्पिक)"},
+    "set_vacate": {"en": "Set / Send Vacate Date", "hi": "तिथि तय करें / भेजें"},
+    "cancel_vacate": {"en": "Cancel Vacate Notice", "hi": "सूचना रद्द करें"},
+    "confirm_vacated": {"en": "Confirm Tenant Vacated", "hi": "खाली करने की पुष्टि करें"},
+    "delete_tenant": {"en": "Delete Tenant", "hi": "किरायेदार हटाएँ"},
+    "delete_warning": {"en": "All tenant data will be removed from your view and the tenant's login account will be permanently deleted.", "hi": "किरायेदार का सारा डेटा आपकी सूची से हट जाएगा और उनका लॉग इन खाता डिलीट हो जाएगा।"},
+    "restore_tenant": {"en": "Restore to Owner (2w Backup)", "hi": "वापस बहाल करें (2 सप्ताह बैकअप)"},
+    "approve": {"en": "Approve", "hi": "मंज़ूर"},
+    "reject": {"en": "Reject", "hi": "अस्वीकार"},
+}
+
+
+def t(key: str, lang: str = "en") -> str:
+    entry = TRANSLATIONS.get(key)
+    if not entry:
+        return key
+    return entry.get(lang, entry["en"])
+
+
+def payment_method_label(mode: str, lang: str = "en") -> str:
+    labels = {
+        "cash": {"en": "Cash", "hi": "नकद (Cash)"},
+        "upi": {"en": "UPI (GPay/PhonePe/Paytm)", "hi": "UPI / ऑनलाइन"},
+        "bank_transfer": {"en": "Bank Transfer", "hi": "बैंक ट्रांसफर"},
+        "other": {"en": "Other Online", "hi": "अन्य ऑनलाइन"},
+    }
+    return labels.get(mode, labels["other"]).get(lang, mode)
+
+
+def id_type_label(id_type: str) -> str:
+    return {
+        "aadhaar": "Aadhaar Card",
+        "pan": "PAN Card",
+        "voter_id": "Voter ID",
+        "driving_license": "Driving License",
+        "passport": "Passport",
+        "ration_card": "Ration Card",
+        "school_id": "School/College ID",
+    }.get(id_type or "", id_type or "ID")

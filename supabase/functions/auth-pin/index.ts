@@ -453,6 +453,100 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true });
     }
 
+    if (action === "owner_confirm_vacate") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "owner") {
+        return json({ error: "Only owner can confirm vacation" }, 403);
+      }
+
+      const tenantId = String(body.tenant_id ?? "").trim();
+      if (!tenantId) return json({ error: "tenant_id is required" }, 400);
+
+      const { data: tenant, error: tErr } = await admin
+        .from("tenants")
+        .select("id, owner_id, auth_user_id, lifecycle_status")
+        .eq("id", tenantId)
+        .eq("owner_id", userRes.user.id)
+        .maybeSingle();
+      if (tErr || !tenant) return json({ error: "Tenant not found" }, 404);
+      if (tenant.lifecycle_status !== "active") {
+        return json({ error: "Tenant is not currently active" }, 400);
+      }
+
+      if (tenant.auth_user_id) {
+        await admin.auth.admin.deleteUser(tenant.auth_user_id);
+      }
+
+      const nowIso = new Date().toISOString();
+      const retention = new Date(Date.now() + 183 * 24 * 60 * 60 * 1000).toISOString();
+      const { error: updErr } = await admin
+        .from("tenants")
+        .update({
+          lifecycle_status: "vacated",
+          is_active: false,
+          auth_user_id: null,
+          vacated_at: nowIso,
+          retention_until: retention,
+        })
+        .eq("id", tenant.id);
+      if (updErr) return json({ error: updErr.message }, 400);
+
+      return json({ ok: true, retention_until: retention });
+    }
+
+    if (action === "owner_delete_tenant") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "owner") {
+        return json({ error: "Only owner can delete tenant" }, 403);
+      }
+
+      const tenantId = String(body.tenant_id ?? "").trim();
+      if (!tenantId) return json({ error: "tenant_id is required" }, 400);
+
+      const { data: tenant, error: tErr } = await admin
+        .from("tenants")
+        .select("id, owner_id, auth_user_id, lifecycle_status")
+        .eq("id", tenantId)
+        .eq("owner_id", userRes.user.id)
+        .maybeSingle();
+      if (tErr || !tenant) return json({ error: "Tenant not found" }, 404);
+      if (tenant.lifecycle_status === "deleted") {
+        return json({ error: "Tenant is already deleted" }, 400);
+      }
+
+      if (tenant.auth_user_id) {
+        await admin.auth.admin.deleteUser(tenant.auth_user_id);
+      }
+
+      const nowIso = new Date().toISOString();
+      const restoreUntil = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+      const { error: updErr } = await admin
+        .from("tenants")
+        .update({
+          pre_delete_status: tenant.lifecycle_status,
+          lifecycle_status: "deleted",
+          is_active: false,
+          auth_user_id: null,
+          deleted_at: nowIso,
+          deleted_by: userRes.user.id,
+          restore_until: restoreUntil,
+        })
+        .eq("id", tenant.id);
+      if (updErr) return json({ error: updErr.message }, 400);
+
+      return json({ ok: true, restore_until: restoreUntil });
+    }
+
     return json({ error: `Unknown action: ${action}` }, 400);
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : "Internal error" }, 500);

@@ -73,7 +73,7 @@
   <form method="post" action="/owner/tenants/{{ tenant.id }}/rent" class="grid-3" style="align-items:end;margin-top:10px;">
     <div class="form-group" style="margin:0;">
       <label for="new_rent">{{ t('new_rent_amount') }} *</label>
-      <input id="new_rent" name="new_rent" type="number" inputmode="numeric" min="0" step="1" required value="{{ tenant.monthly_rent|int }}">
+      <input id="new_rent" name="new_rent" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" required value="{{ tenant.monthly_rent|int }}">
     </div>
     <div class="form-group" style="margin:0;">
       <label for="effective_from">{{ t('effective_from') }}</label>
@@ -159,7 +159,7 @@
       </div>
       <div class="form-group">
         <label>{{ t('age') }}</label>
-        <input name="age" type="number" inputmode="numeric" min="0" max="120">
+        <input name="age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120">
       </div>
     </div>
     <div class="grid-3">
@@ -195,7 +195,7 @@
       </div>
       <div class="form-group">
         <label>{{ t('amount_paid') }} *</label>
-        <input name="amount_paid" type="number" inputmode="numeric" min="1" step="1" required value="{{ tenant.monthly_rent|int if tenant.monthly_rent > 0 else '' }}">
+        <input name="amount_paid" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" required value="{{ tenant.monthly_rent|int if tenant.monthly_rent > 0 else '' }}">
       </div>
       <div class="form-group">
         <label>{{ t('payment_method') }}</label>
@@ -263,7 +263,7 @@
 
     <form method="post" action="/owner/payments/{{ p.id }}/update" class="grid-3" style="margin-top:8px;align-items:end;">
       <input type="hidden" name="redirect_to" value="/owner/tenants/{{ tenant.id }}#log-payment">
-      <input name="amount_paid" type="number" inputmode="numeric" min="1" step="1" value="{{ p.amount_paid|int }}" style="min-height:38px;">
+      <input name="amount_paid" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" value="{{ p.amount_paid|int }}" style="min-height:38px;">
       <select name="payment_method" style="min-height:38px;">
         {% for pm in ['cash', 'upi', 'bank_transfer', 'other'] %}
         <option value="{{ pm }}" {{ 'selected' if p.payment_method == pm else '' }}>{{ payment_method_label(pm) }}</option>
@@ -276,6 +276,7 @@
 </div>
 
 <!-- Optional Tenant Login PIN Setup / Reset -->
+{% if tenant.lifecycle_status == 'active' %}
 <div class="card">
   <h3 class="card-title">{{ 'किरायेदार लॉग इन (मोबाइल + 4-अंक पिन)' if lang == 'hi' else 'Tenant Phone Login (Mobile + 4-Digit PIN)' }}</h3>
   <p class="muted">
@@ -294,6 +295,73 @@
       <button type="submit" class="btn btn-outline btn-block">{{ 'पिन सेट / रीसेट करें' if lang == 'hi' else 'Set / Reset PIN' }}</button>
     </div>
   </form>
+</div>
+{% endif %}
+
+<!-- Room Vacate & Old Tenants Workflow -->
+<div class="card">
+  <h3 class="card-title">{{ t('vacate_title') }}</h3>
+  {% if tenant.lifecycle_status == 'vacated' %}
+    <div class="alert alert-info" style="margin:0;">
+      {{ 'यह किरायेदार कमरा खाली कर चुके हैं (पुराने किरायेदार में सुरक्षित)।' if lang == 'hi' else 'This tenant has vacated (saved in Old Tenants).' }}
+      <br>
+      {{ 'खाली तिथि:' if lang == 'hi' else 'Vacated:' }} <strong>{{ (tenant.vacated_at or '')[:10] }}</strong>
+      &bull; {{ 'डेटा सुरक्षित:' if lang == 'hi' else 'Retained until:' }} <strong>{{ (tenant.retention_until or '')[:10] }}</strong>
+    </div>
+  {% elif tenant.vacate_date %}
+    <div class="alert alert-warn">
+      <div>
+        <strong>{{ t('vacate_date') }}:</strong> {{ tenant.vacate_date }}
+        ({{ 'किरायेदार द्वारा' if tenant.vacate_requested_by == 'tenant' and lang == 'hi' else ('मालिक द्वारा' if lang == 'hi' else 'by ' ~ tenant.vacate_requested_by) }})
+      </div>
+      {% if tenant.vacate_reason %}<div>{{ t('vacate_reason') }}: {{ tenant.vacate_reason }}</div>{% endif %}
+      <div style="margin-top:6px;font-size:13px;">
+        {{ 'खाली करने की तिथि आने पर नीचे पुष्टि करें — किरायेदार का लॉग इन खाता डिलीट होगा और डेटा 6 महीने तक पुराने किरायेदार में रहेगा।' if lang == 'hi' else 'Once the tenant has vacated, confirm below: their login account will be deleted and data saved in Old Tenants for 6 months.' }}
+      </div>
+    </div>
+    <div class="inline-actions">
+      <form method="post" action="/owner/tenants/{{ tenant.id }}/confirm-vacate">
+        <button type="submit" class="btn btn-danger"
+                onclick="return confirm('{{ 'पुष्टि करें? किरायेदार का लॉग इन खाता डिलीट हो जाएगा और डेटा 6 महीने तक सुरक्षित रहेगा।' if lang == 'hi' else 'Confirm tenant has vacated? Their login account will be deleted and data saved for 6 months.' }}');">
+          {{ t('confirm_vacated_btn') }}
+        </button>
+      </form>
+      <form method="post" action="/owner/tenants/{{ tenant.id }}/cancel-vacate">
+        <button type="submit" class="btn btn-outline">{{ t('cancel_vacate_btn') }}</button>
+      </form>
+    </div>
+  {% else %}
+    <p class="muted">
+      {{ 'कमरा खाली करने की तारीख तय करने पर किरायेदार को सूचना मिल जाएगी।' if lang == 'hi' else 'Setting a vacate date sends an alert to the tenant.' }}
+    </p>
+    <form method="post" action="/owner/tenants/{{ tenant.id }}/vacate" class="grid-3" style="align-items:end;">
+      <div class="form-group" style="margin:0;">
+        <label>{{ t('vacate_date') }} *</label>
+        <input name="vacate_date" type="date" required value="{{ today }}">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label>{{ t('vacate_reason') }}</label>
+        <input name="vacate_reason" type="text">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-primary btn-block">{{ t('set_vacate_btn') }}</button>
+      </div>
+    </form>
+  {% endif %}
+</div>
+
+<!-- Delete Tenant (With Warning) -->
+<div class="card" style="border-color:#f4b8b5;">
+  <h3 class="card-title" style="color:#c5221f;">{{ t('delete_tenant_btn') }}</h3>
+  <details>
+    <summary class="btn btn-danger" style="cursor:pointer;">{{ t('delete_tenant_btn') }}</summary>
+    <div class="alert alert-error" style="margin-top:12px;">
+      <strong>{{ t('delete_tenant_warning') }}</strong>
+    </div>
+    <form method="post" action="/owner/tenants/{{ tenant.id }}/delete">
+      <button type="submit" class="btn btn-danger">{{ t('confirm_delete_btn') }}</button>
+    </form>
+  </details>
 </div>
 
 {% endblock %}

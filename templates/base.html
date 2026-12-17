@@ -37,6 +37,7 @@
         {% if nav_badge and nav_badge > 0 %}<span class="nav-badge">{{ nav_badge }}</span>{% endif %}
       </a>
       <a href="/owner/payments" class="nav-tab {{ 'active' if active_nav == 'payments' else '' }}">{{ t('nav_payments') }}</a>
+      <a href="/owner/old-tenants" class="nav-tab {{ 'active' if active_nav == 'old_tenants' else '' }}">{{ t('nav_old_tenants') }}</a>
       <a href="/owner/settings" class="nav-tab {{ 'active' if active_nav == 'settings' else '' }}">{{ 'सेटिंग्स' if lang == 'hi' else 'Settings' }}</a>
     </nav>
     {% elif user and user.role == 'tenant' and has_tenant_profile %}
@@ -57,6 +58,7 @@
         {{ t('nav_approvals') }}
         {% if nav_badge and nav_badge > 0 %}<span class="nav-badge">{{ nav_badge }}</span>{% endif %}
       </a>
+      <a href="/admin?tab=deleted" class="nav-tab {{ 'active' if active_nav == 'admin_deleted' else '' }}">{{ t('nav_admin_deleted') }}</a>
     </nav>
     {% endif %}
 
@@ -75,6 +77,7 @@
       {{ t('nav_approvals') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
     </a>
     <a href="/owner/payments" class="{{ 'active' if active_nav == 'payments' else '' }}">{{ t('nav_payments') }}</a>
+    <a href="/owner/old-tenants" class="{{ 'active' if active_nav == 'old_tenants' else '' }}">{{ t('nav_old_tenants') }}</a>
   </nav>
   {% elif user and user.role == 'tenant' and has_tenant_profile %}
   <nav class="bottom-nav" aria-label="Mobile Tenant Navigation">
@@ -92,9 +95,10 @@
     <a href="/admin?tab=approvals" class="{{ 'active' if active_nav == 'admin_approvals' else '' }}">
       {{ t('nav_approvals') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
     </a>
+    <a href="/admin?tab=deleted" class="{{ 'active' if active_nav == 'admin_deleted' else '' }}">{{ t('nav_admin_deleted') }}</a>
   </nav>
   {% endif %}
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

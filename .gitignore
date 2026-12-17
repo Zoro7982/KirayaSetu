@@ -6,3 +6,7 @@ __pycache__/
 !.env.example
 .pytest_cache/
 *.log
+android_app/config.json
+android_app/build/
+android_app/.venv/
+*.apk

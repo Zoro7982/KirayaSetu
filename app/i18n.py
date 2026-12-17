@@ -197,6 +197,22 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "id_birth_certificate": {"en": "Birth Certificate", "hi": "जन्म प्रमाण पत्र"},
     "id_school_id": {"en": "School / College ID", "hi": "स्कूल / कॉलेज आईडी"},
     "id_other": {"en": "Other Govt ID", "hi": "अन्य सरकारी पहचान पत्र"},
+    # Vacate, Old Tenants & Delete/Restore
+    "nav_old_tenants": {"en": "Old Tenants", "hi": "पुराने किरायेदार"},
+    "vacate_title": {"en": "Room Vacate Notice", "hi": "कमरा खाली करने की सूचना"},
+    "vacate_date": {"en": "Vacate Date", "hi": "खाली करने की तारीख"},
+    "vacate_reason": {"en": "Reason (Optional)", "hi": "कारण (वैकल्पिक)"},
+    "set_vacate_btn": {"en": "Send Vacate Notice", "hi": "खाली करने की सूचना भेजें"},
+    "confirm_vacated_btn": {"en": "Confirm Tenant Vacated", "hi": "खाली होने की पुष्टि करें"},
+    "cancel_vacate_btn": {"en": "Cancel Vacate Notice", "hi": "सूचना रद्द करें"},
+    "delete_tenant_btn": {"en": "Delete Tenant", "hi": "किरायेदार हटाएँ"},
+    "delete_tenant_warning": {
+        "en": "Warning: All data of this tenant will be removed from your view and the tenant's login account will be deleted.",
+        "hi": "चेतावनी: इस किरायेदार का सारा डेटा हटा दिया जाएगा और किरायेदार का लॉग इन खाता डिलीट हो जाएगा।",
+    },
+    "confirm_delete_btn": {"en": "Yes, Delete Tenant & Account", "hi": "हाँ, किरायेदार व खाता हटाएँ"},
+    "restore_tenant_btn": {"en": "Restore Tenant", "hi": "किरायेदार वापस लाएँ"},
+    "nav_admin_deleted": {"en": "Deleted (2w)", "hi": "हटाए गए (2 सप्ताह)"},
 }
 
 

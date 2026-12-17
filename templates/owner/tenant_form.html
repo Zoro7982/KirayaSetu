@@ -137,6 +137,8 @@
              name="num_co_residents"
              type="number"
              inputmode="numeric"
+             pattern="[0-9]*"
+             step="1"
              min="0"
              max="20"
              required
@@ -152,11 +154,11 @@
     <div class="grid-3">
       <div class="form-group">
         <label for="monthly_rent">{{ t('monthly_rent') }} *</label>
-        <input id="monthly_rent" name="monthly_rent" type="number" inputmode="numeric" min="0" step="1" required value="0">
+        <input id="monthly_rent" name="monthly_rent" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" required value="0">
       </div>
       <div class="form-group">
         <label for="rent_due_day">{{ t('rent_due_day') }}</label>
-        <input id="rent_due_day" name="rent_due_day" type="number" inputmode="numeric" min="1" max="28" value="1">
+        <input id="rent_due_day" name="rent_due_day" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="1" max="28" value="1">
       </div>
       <div class="form-group">
         <label for="move_in_date_new">{{ t('move_in_date') }}</label>

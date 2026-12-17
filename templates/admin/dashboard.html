@@ -164,6 +164,38 @@
 </div>
 {% endif %}
 
+{% elif tab == 'deleted' %}
+<div class="card">
+  <h2 class="card-title">{{ 'हटाए गए किरायेदार (2 सप्ताह तक वापसी)' if lang == 'hi' else 'Deleted Tenants (Available for 2-Week Restore)' }} ({{ deleted_tenants|length }})</h2>
+  <p class="muted">
+    {{ 'मकान मालिक द्वारा हटाए गए किरायेदारों का डेटा एडमिन यहाँ से 14 दिनों के भीतर वापस ला सकते हैं।' if lang == 'hi' else 'Tenants deleted by Owners remain recoverable by Admin for 14 days (2 weeks).' }}
+  </p>
+  {% if not deleted_tenants %}
+    <p class="muted" style="margin:0;">{{ 'कोई हटाया गया किरायेदार उपलब्ध नहीं है।' if lang == 'hi' else 'No deleted tenants within the 2-week restore window.' }}</p>
+  {% endif %}
+  {% for dt in deleted_tenants %}
+  <div class="tenant-item">
+    <div class="row-between">
+      <div>
+        <strong style="font-size:17px;">{{ dt.full_name }}</strong> ({{ dt.tenant_code }})
+        {% if dt.room_number %} &bull; {{ dt.room_number }}{% endif %}
+        <div class="muted">
+          {{ t('owner_name_label') }}: <strong>{{ dt.owner_name }}</strong> ({{ dt.owner_code }})
+          &bull; {{ t('mobile_number') }}: {{ dt.phone or '-' }}
+        </div>
+        <div class="muted" style="font-size:13px;">
+          {{ 'हटाने की तिथि:' if lang == 'hi' else 'Deleted:' }} <strong>{{ (dt.deleted_at or '')[:10] }}</strong>
+          &bull; {{ 'वापसी की अंतिम तिथि:' if lang == 'hi' else 'Restore before:' }} <strong>{{ (dt.restore_until or '')[:10] }}</strong>
+        </div>
+      </div>
+      <form method="post" action="/admin/tenants/{{ dt.id }}/restore">
+        <button type="submit" class="btn btn-success btn-sm">{{ t('restore_tenant_btn') }}</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
 {% else %}
 <!-- ALL TAB: All Owners -> Tenants (clickable to see co-residents) -> Payments, with instant live search -->
 <div class="card">
