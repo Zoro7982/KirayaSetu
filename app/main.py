@@ -571,6 +571,35 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
     rejected_owners = [o for o in active_owners if o.get("approval_status") == "rejected"]
     selected_owner = owner_map.get(owner_id) if owner_id else (active_owners[0] if active_owners else None)
 
+    active_tenants_for_active_owners = [
+        t for t in active_or_vacated_tenants
+        if owner_map.get(t["owner_id"], {}).get("is_active", True) and t.get("lifecycle_status") == "active"
+    ]
+    pending_tenants = [t for t in active_tenants_for_active_owners if t.get("approval_status") == "pending"]
+
+    pending_members: List[Dict[str, Any]] = []
+    for m in members:
+        if m.get("status") in ("pending_add", "pending_edit", "pending_remove"):
+            t_info = tenant_map.get(m["tenant_id"], {})
+            ow_info = owner_map.get(t_info.get("owner_id", ""), {})
+            if ow_info.get("is_active", True) and t_info.get("lifecycle_status") == "active":
+                m["tenant_name"] = t_info.get("full_name", "-")
+                m["tenant_room"] = t_info.get("room_number", "")
+                m["owner_name"] = ow_info.get("full_name", "-")
+                m["owner_code"] = ow_info.get("owner_code", "-")
+                pending_members.append(m)
+
+    pending_cash_payments: List[Dict[str, Any]] = []
+    for p in payments:
+        if p.get("approval_status") == "pending":
+            ow_info = owner_map.get(p.get("owner_id", ""), {})
+            t_info = tenant_map.get(p.get("tenant_id", ""), {})
+            if ow_info.get("is_active", True) and t_info.get("lifecycle_status") != "deleted":
+                p["owner_name"] = ow_info.get("full_name", "-")
+                pending_cash_payments.append(p)
+
+    total_admin_pending = len(pending_owners) + len(pending_tenants) + len(pending_members) + len(pending_cash_payments)
+
     nav_map = {
         "all": "admin_all",
         "by_owner": "admin_by_owner",
@@ -587,12 +616,15 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
         {
             "page_title": "Admin Console",
             "active_nav": nav_map[tab],
-            "nav_badge": len(pending_owners),
+            "nav_badge": total_admin_pending,
             "tab": tab,
             "owners": active_owners,
             "non_active_owners": non_active_owners,
             "pending_owners": pending_owners,
             "rejected_owners": rejected_owners,
+            "pending_tenants": pending_tenants,
+            "pending_members": pending_members,
+            "pending_cash_payments": pending_cash_payments,
             "deleted_tenants": deleted_tenants,
             "selected_owner": selected_owner,
             "tenants": [t for t in active_or_vacated_tenants if owner_map.get(t["owner_id"], {}).get("is_active", True)],
@@ -730,6 +762,63 @@ async def admin_review_owner(
         return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
     msg_en = "Owner approved!" if decision == "approve" else "Owner rejected."
     msg_hi = "मालिक को मंज़ूरी मिल गई!" if decision == "approve" else "मालिक अस्वीकार किया गया।"
+    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
+
+
+@app.post("/admin/tenants/{tenant_id}/review")
+async def admin_review_tenant(
+    request: Request,
+    tenant_id: str,
+    decision: str = Form(...),
+    note: str = Form(""),
+):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    try:
+        await db.rpc("owner_review_tenant", user.access_token, {"p_tenant_id": tenant_id, "p_decision": decision, "p_note": note.strip()})
+    except SupabaseError as exc:
+        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
+    msg_en = "Tenant profile approved!" if decision == "approve" else "Tenant profile rejected."
+    msg_hi = "किरायेदार प्रोफ़ाइल मंज़ूर!" if decision == "approve" else "किरायेदार प्रोफ़ाइल अस्वीकार की गई।"
+    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
+
+
+@app.post("/admin/members/{member_id}/review")
+async def admin_review_member(
+    request: Request,
+    member_id: str,
+    decision: str = Form(...),
+    reason: str = Form(""),
+):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    try:
+        await db.rpc("owner_review_member", user.access_token, {"p_member_id": member_id, "p_decision": decision, "p_reason": reason.strip()})
+    except SupabaseError as exc:
+        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
+    msg_en = "Co-resident request approved!" if decision == "approve" else "Co-resident request rejected."
+    msg_hi = "सह-निवासी अनुरोध मंज़ूर!" if decision == "approve" else "सह-निवासी अनुरोध अस्वीकार।"
+    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
+
+
+@app.post("/admin/payments/{payment_id}/review")
+async def admin_review_payment(
+    request: Request,
+    payment_id: str,
+    decision: str = Form(...),
+    note: str = Form(""),
+):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    try:
+        await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": note.strip()})
+    except SupabaseError as exc:
+        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
+    msg_en = "Cash payment approved!" if decision == "approve" else "Cash payment rejected."
+    msg_hi = "नकद भुगतान मंज़ूर!" if decision == "approve" else "नकद भुगतान अस्वीकार।"
     return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
 
 

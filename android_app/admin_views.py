@@ -371,6 +371,21 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
 
     elif state.admin_tab == 2:
         pend = [o for o in active_owners if o.get("approval_status") == "pending"]
+        pend_t = [x for x in raw_tenants if x.get("approval_status") == "pending" and x.get("lifecycle_status") == "active" and owner_map.get(x["owner_id"], {}).get("is_active", True)]
+        pend_m = [
+            m for m in raw_members
+            if m.get("status") in ("pending_add", "pending_edit", "pending_remove")
+            and t_map.get(m["tenant_id"], {}).get("lifecycle_status") == "active"
+            and owner_map.get(t_map.get(m["tenant_id"], {}).get("owner_id", ""), {}).get("is_active", True)
+        ]
+        pend_c = [
+            p for p in raw_payments
+            if p.get("approval_status") == "pending"
+            and owner_map.get(p["owner_id"], {}).get("is_active", True)
+            and t_map.get(p["tenant_id"], {}).get("lifecycle_status") != "deleted"
+        ]
+
+        controls.append(ft.Text(f"Pending Owners ({len(pend)})", weight=ft.FontWeight.BOLD, size=15, color=NAVY))
         for ow in pend:
             def rev_ow(_e: ft.ControlEvent, oid: str = ow["id"], dec: str = "approve") -> None:
                 def mutate(c: Dict[str, Any]) -> None:
@@ -402,6 +417,88 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
             )
         if not pend:
             controls.append(card([ft.Text("No pending owner registrations.", color=MUTED)]))
+
+        controls.append(ft.Text(f"Pending Tenant Profiles ({len(pend_t)})", weight=ft.FontWeight.BOLD, size=15, color=NAVY))
+        for tn in pend_t:
+            ow = owner_map.get(tn["owner_id"], {})
+            def rev_t(_e: ft.ControlEvent, tid: str = tn["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["tenants"]:
+                        if row["id"] == tid:
+                            row["approval_status"] = "approved" if dec == "approve" else "rejected"
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""}), "Tenant reviewed! Syncing...")
+            controls.append(
+                card(
+                    [
+                        wrap_row([ft.Text(f"{tn['full_name']} ({tn.get('room_number') or tn.get('tenant_code','')})", weight=ft.FontWeight.BOLD, size=15), status_badge("pending")]),
+                        ft.Text(f"Owner: {ow.get('full_name','-')} ({ow.get('owner_code','-')}) • {tn.get('phone') or '-'}", size=12, color=MUTED),
+                        wrap_row(
+                            [
+                                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=tn["id"]: rev_t(e, i, "approve")),
+                                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=tn["id"]: rev_t(e, i, "reject")),
+                            ]
+                        ),
+                    ]
+                )
+            )
+        if not pend_t:
+            controls.append(card([ft.Text("No pending tenant profiles.", color=MUTED)]))
+
+        controls.append(ft.Text(f"Pending Co-Residents ({len(pend_m)})", weight=ft.FontWeight.BOLD, size=15, color=NAVY))
+        for m in pend_m:
+            t_row = t_map.get(m["tenant_id"], {})
+            ow = owner_map.get(t_row.get("owner_id", ""), {})
+            def rev_m(_e: ft.ControlEvent, mid: str = m["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["members"]:
+                        if row["id"] == mid:
+                            if dec == "approve" and row.get("status") == "pending_remove":
+                                row["is_active"] = False
+                            row["status"] = "approved" if dec == "approve" else "rejected"
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_reason": ""}), "Co-resident reviewed! Syncing...")
+            controls.append(
+                card(
+                    [
+                        wrap_row([ft.Text(f"{m['full_name']} ({m.get('relation','')})", weight=ft.FontWeight.BOLD, size=15), status_badge(m.get("status", "pending"))]),
+                        ft.Text(f"Tenant: {t_row.get('full_name','-')} • Owner: {ow.get('owner_code','-')}", size=12, color=MUTED),
+                        wrap_row(
+                            [
+                                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=m["id"]: rev_m(e, i, "approve")),
+                                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=m["id"]: rev_m(e, i, "reject")),
+                            ]
+                        ),
+                    ]
+                )
+            )
+        if not pend_m:
+            controls.append(card([ft.Text("No pending co-resident requests.", color=MUTED)]))
+
+        controls.append(ft.Text(f"Pending Cash Payments ({len(pend_c)})", weight=ft.FontWeight.BOLD, size=15, color=NAVY))
+        for p in pend_c:
+            t_row = t_map.get(p["tenant_id"], {})
+            ow = owner_map.get(p["owner_id"], {})
+            def rev_p(_e: ft.ControlEvent, pid: str = p["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["payments"]:
+                        if row["id"] == pid:
+                            row["approval_status"] = "approved" if dec == "approve" else "rejected"
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""}), "Payment reviewed! Syncing...")
+            controls.append(
+                card(
+                    [
+                        wrap_row([ft.Text(f"₹{format_inr(p['amount_paid'])} • {t_row.get('full_name','-')} ({p['billing_month']})", weight=ft.FontWeight.BOLD, size=15), status_badge("pending")]),
+                        ft.Text(f"Owner: {ow.get('full_name','-')} ({ow.get('owner_code','-')}) • {p.get('payment_date','')}", size=12, color=MUTED),
+                        wrap_row(
+                            [
+                                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")),
+                                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject")),
+                            ]
+                        ),
+                    ]
+                )
+            )
+        if not pend_c:
+            controls.append(card([ft.Text("No pending cash payments.", color=MUTED)]))
 
     elif state.admin_tab == 3:
         controls.append(card([ft.Text("Non-Active Owners & linked tenants. Restore or permanently delete all linked data.", size=13, color=MUTED)]))

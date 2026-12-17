@@ -65,6 +65,84 @@
   {% endif %}
 </div>
 
+<div class="card">
+  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित किरायेदार प्रोफ़ाइल' if lang == 'hi' else 'Pending Tenant Profiles' }} ({{ pending_tenants|length }})</h2>
+  {% if not pending_tenants %}
+    <p class="muted" style="margin:0;">{{ 'कोई किरायेदार प्रोफ़ाइल मंज़ूरी के लिए लंबित नहीं है।' if lang == 'hi' else 'No tenant profiles waiting for approval.' }}</p>
+  {% endif %}
+  {% for pt in pending_tenants %}
+  <div class="tenant-item" data-optimistic-id="pend-tenant-{{ pt.id }}">
+    <div class="row-between">
+      <div>
+        <strong>{{ pt.full_name }}</strong> ({{ pt.tenant_code }}{% if pt.room_number %}, {{ pt.room_number }}{% endif %})
+        <div class="muted">
+          {{ t('owner_name_label') }}: <strong>{{ pt.owner_name }}</strong> ({{ pt.owner_code }})
+          &bull; {{ t('mobile_number') }}: {{ pt.phone or '-' }}
+          &bull; {{ t('hometown') }}: {{ pt.hometown }}
+        </div>
+      </div>
+      <form method="post" action="/admin/tenants/{{ pt.id }}/review" data-optimistic-remove="pend-tenant-{{ pt.id }}" class="inline-actions">
+        <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:160px;min-height:38px;">
+        <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
+        <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित सह-निवासी अनुरोध' if lang == 'hi' else 'Pending Co-Resident Requests' }} ({{ pending_members|length }})</h2>
+  {% if not pending_members %}
+    <p class="muted" style="margin:0;">{{ 'कोई सह-निवासी अनुरोध लंबित नहीं है।' if lang == 'hi' else 'No co-resident requests waiting for approval.' }}</p>
+  {% endif %}
+  {% for pm in pending_members %}
+  <div class="tenant-item" data-optimistic-id="pend-member-{{ pm.id }}">
+    <div class="row-between">
+      <div>
+        <strong>{{ pm.full_name }}</strong> ({{ pm.relation }})
+        <span class="badge badge-pending">{{ t('status_' ~ pm.status) }}</span>
+        <div class="muted">
+          {{ t('nav_tenants') }}: <strong>{{ pm.tenant_name }}</strong> {% if pm.tenant_room %}({{ pm.tenant_room }}){% endif %}
+          &bull; {{ t('owner_name_label') }}: {{ pm.owner_name }} ({{ pm.owner_code }})
+          &bull; {{ id_type_label(pm.id_type) }}: {{ pm.id_number }}
+        </div>
+      </div>
+      <form method="post" action="/admin/members/{{ pm.id }}/review" data-optimistic-remove="pend-member-{{ pm.id }}" class="inline-actions">
+        <input type="text" name="reason" placeholder="{{ 'कारण (वैकल्पिक)' if lang == 'hi' else 'Reason (optional)' }}" style="max-width:160px;min-height:38px;">
+        <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
+        <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित नकद भुगतान' if lang == 'hi' else 'Pending Cash Payments' }} ({{ pending_cash_payments|length }})</h2>
+  {% if not pending_cash_payments %}
+    <p class="muted" style="margin:0;">{{ 'कोई नकद भुगतान मंज़ूरी के लिए लंबित नहीं है।' if lang == 'hi' else 'No cash payments waiting for approval.' }}</p>
+  {% endif %}
+  {% for cp in pending_cash_payments %}
+  <div class="tenant-item" data-optimistic-id="pend-pay-{{ cp.id }}">
+    <div class="row-between">
+      <div>
+        <strong>{{ cp.tenant_name }}</strong> &bull; {{ cp.billing_month }} &mdash; <strong>₹{{ format_inr(cp.amount_paid) }}</strong>
+        <span class="badge badge-pending">{{ t('status_pending') }}</span>
+        <div class="muted">
+          {{ t('owner_name_label') }}: {{ cp.owner_name }} ({{ cp.owner_code }}) &bull; {{ cp.payment_date }}
+        </div>
+      </div>
+      <form method="post" action="/admin/payments/{{ cp.id }}/review" data-optimistic-remove="pend-pay-{{ cp.id }}" class="inline-actions">
+        <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:160px;min-height:38px;">
+        <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
+        <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
 {% elif tab == 'by_owner' %}
 <div class="card">
   <h2 class="card-title">{{ 'मालिक चुनें (किरायेदार व भुगतान देखें)' if lang == 'hi' else 'Select Owner to View Tenants & Payments' }}</h2>
