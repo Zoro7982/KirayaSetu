@@ -34,35 +34,46 @@
 </div>
 
 <div class="card">
-  <form method="get" action="/owner" class="stack">
+  <form class="stack" data-no-reload-search="1">
     <div class="grid-2">
-      <input type="text" name="q" value="{{ q }}" placeholder="{{ t('search_placeholder') }}">
-      <select name="filter">
+      <input type="text"
+             value="{{ q }}"
+             placeholder="{{ t('search_placeholder') }}"
+             data-owner-search="1"
+             autocomplete="off">
+      <select data-owner-filter="1">
         <option value="all" {{ 'selected' if f == 'all' else '' }}>{{ t('all') }}</option>
         <option value="pending" {{ 'selected' if f == 'pending' else '' }}>{{ t('status_pending') }}</option>
         <option value="owner_filled" {{ 'selected' if f == 'owner_filled' else '' }}>{{ t('owner_filled') }}</option>
         <option value="unpaid" {{ 'selected' if f == 'unpaid' else '' }}>{{ t('unpaid') }} / {{ t('partial') }} ({{ current_month }})</option>
       </select>
     </div>
-    <div class="inline-actions">
-      <button type="submit" class="btn btn-primary">{{ t('search') }}</button>
+    <div class="row-between">
+      <span class="muted" id="owner-match-count"></span>
       <a href="/owner/tenants/new" class="btn btn-success">{{ t('nav_add_tenant') }}</a>
     </div>
   </form>
 </div>
 
-{% if not tenants %}
-<div class="card">
+<div id="owner-no-match" class="card" style="{{ 'display:none;' if tenants else '' }}">
   <p class="muted" style="margin:0;">
-    {{ 'कोई किरायेदार नहीं मिला। नया किरायेदार जोड़ने के लिए "+ नया किरायेदार" दबाएँ।' if lang == 'hi' else 'No tenants found. Tap "+ Add Tenant" to register a tenant.' }}
+    {{ 'कोई किरायेदार नहीं मिला।' if lang == 'hi' else 'No matching tenants found.' }}
   </p>
 </div>
-{% else %}
+
+<div id="owner-tenant-list">
   {% for item in tenants %}
-  <div class="tenant-item">
+  <div class="tenant-item"
+       data-owner-tenant-card="1"
+       data-search="{{ (item.full_name ~ ' ' ~ (item.room_number or '') ~ ' ' ~ (item.phone or '') ~ ' ' ~ item.tenant_code ~ ' ' ~ (item.aadhaar_number[-4:] if item.aadhaar_number else '')) | lower }}"
+       data-approval="{{ item.approval_status }}"
+       data-owner-filled="{{ '1' if item.created_by_owner else '0' }}"
+       data-month-status="{{ item.month_status }}">
     <div class="row-between">
       <div>
-        <strong style="font-size:18px;">{{ item.full_name }}</strong>
+        <a href="/owner/tenants/{{ item.id }}" style="font-size:18px;font-weight:800;color:#0b2545;text-decoration:underline;">
+          {{ item.full_name }}
+        </a>
         {% if item.room_number %}
           <span class="badge badge-info">{{ t('room_number') }}: {{ item.room_number }}</span>
         {% endif %}
@@ -92,9 +103,6 @@
         </div>
       </div>
       <div class="inline-actions">
-        <a href="/owner/tenants/{{ item.id }}" class="btn btn-primary btn-sm">
-          {{ 'पूरा विवरण / किराया' if lang == 'hi' else 'Open / Manage' }}
-        </a>
         <a href="/owner/tenants/{{ item.id }}#log-payment" class="btn btn-outline btn-sm">
           {{ t('log_payment') }}
         </a>
@@ -102,20 +110,6 @@
     </div>
   </div>
   {% endfor %}
-
-  {% if total_pages > 1 %}
-  <div class="row-between card">
-    <div>{{ 'पेज' if lang == 'hi' else 'Page' }} {{ page }} / {{ total_pages }}</div>
-    <div class="inline-actions">
-      {% if page > 1 %}
-      <a href="/owner?q={{ q | urlencode }}&filter={{ f }}&page={{ page - 1 }}" class="btn btn-outline btn-sm">&laquo; {{ t('back') }}</a>
-      {% endif %}
-      {% if page < total_pages %}
-      <a href="/owner?q={{ q | urlencode }}&filter={{ f }}&page={{ page + 1 }}" class="btn btn-outline btn-sm">{{ 'आगे' if lang == 'hi' else 'Next' }} &raquo;</a>
-      {% endif %}
-    </div>
-  </div>
-  {% endif %}
-{% endif %}
+</div>
 
 {% endblock %}

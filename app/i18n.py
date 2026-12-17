@@ -175,12 +175,12 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "view_screenshot": {"en": "View Screenshot", "hi": "स्क्रीनशॉट देखें"},
     "reference_note": {"en": "Note (Optional)", "hi": "नोट (वैकल्पिक)"},
     "cash_approval_hint": {
-        "en": "Cash payments remain pending until approved by the Owner. You still have 18 minutes (0.30 hr) to edit.",
-        "hi": "नकद भुगतान मालिक की मंज़ूरी के बाद ही मान्य होगा। आप 18 मिनट (0.30 घंटा) तक सुधार कर सकते हैं।",
+        "en": "Cash payments remain pending until approved by the Owner. You still have 18 minutes to edit.",
+        "hi": "नकद भुगतान मालिक की मंज़ूरी के बाद ही मान्य होगा। आप 18 मिनट तक सुधार कर सकते हैं।",
     },
     "editable_window_hint": {
-        "en": "Note: Once logged, you can edit a payment for 18 minutes (0.30 hr). After 18 minutes, only the Owner can update it.",
-        "hi": "ध्यान दें: भुगतान दर्ज करने के बाद आप केवल 18 मिनट (0.30 घंटा) तक सुधार कर सकते हैं। उसके बाद केवल मालिक ही इसे बदल सकते हैं।",
+        "en": "Note: Once logged, you can edit a payment for 18 minutes. After 18 minutes, only the Owner can update it.",
+        "hi": "ध्यान दें: भुगतान दर्ज करने के बाद आप केवल 18 मिनट तक सुधार कर सकते हैं। उसके बाद केवल मालिक ही इसे बदल सकते हैं।",
     },
     "locked_owner_only": {
         "en": "Locked — Only Owner can update",

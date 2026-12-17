@@ -117,10 +117,22 @@ def test_health_and_language_switch():
     assert lang_res.status_code == 303
     assert lang_res.cookies.get("ks_lang") == "hi"
 
-    js_res = client.get("/static/app.js?v=3")
+    js_res = client.get("/static/app.js?v=4")
     assert js_res.status_code == 200
     assert "renderCoresidentSlots" in js_res.text
+    assert "applyOwnerFilter" in js_res.text
+    assert "applyAdminSearch" in js_res.text
     assert "no-cache" in js_res.headers.get("cache-control", "")
+
+
+def test_no_030_or_open_buttons():
+    for key, langs in TRANSLATIONS.items():
+        assert "0.30" not in langs["en"] and "0.30" not in langs["hi"], f"0.30 found in {key}"
+    owner_dash = (BASE_DIR / "templates" / "owner" / "dashboard.html").read_text(encoding="utf-8")
+    assert "Open / Manage" not in owner_dash
+    onboard = (BASE_DIR / "templates" / "tenant" / "onboarding.html").read_text(encoding="utf-8")
+    assert "Open Columns" not in onboard
+    assert "data-coresident-trigger" not in onboard
 
 
 def test_debug_endpoints_disabled():

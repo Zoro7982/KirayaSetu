@@ -2,6 +2,7 @@
    - Live 18-minute payment edit countdown
    - Dynamic Cash vs Online Transaction ID & Screenshot slots
    - Dynamic compulsory Co-Resident fields based on entered count
+   - Zero-reload live search & filtering on Owner & Admin pages
    - Strict JPG & PDF (<= 2 MB) file validation + JPEG compression
 */
 (function () {
@@ -11,7 +12,7 @@
     return n < 10 ? "0" + n : String(n);
   }
 
-  // 1. Live 18-minute (0.30 hr) countdown timers
+  // 1. Live 18-minute countdown timers
   function tickCountdowns() {
     var nodes = document.querySelectorAll("[data-countdown-sec]");
     nodes.forEach(function (el) {
@@ -64,7 +65,7 @@
     sel.addEventListener("change", function () { syncPaymentMode(sel); });
   });
 
-  // 3. Dynamic Co-Resident Builder on New Registration / Add Tenant
+  // 3. Dynamic Co-Resident Builder on New Registration / Add Tenant (auto-opens on number)
   function createCoresidentCard(index, labels) {
     var div = document.createElement("div");
     div.className = "tenant-item";
@@ -140,7 +141,6 @@
       ]
     };
 
-    // Incrementally add or remove cards so already-entered text and files are preserved
     while (container.children.length < count) {
       var card = createCoresidentCard(container.children.length, labels);
       container.appendChild(card);
@@ -158,14 +158,112 @@
     inp.addEventListener("keyup", function () { renderCoresidentSlots(inp); });
   });
 
-  document.querySelectorAll("[data-coresident-trigger]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var target = document.getElementById(btn.getAttribute("data-coresident-trigger"));
-      if (target) renderCoresidentSlots(target);
-    });
+  // 4. Zero-Reload Live Search on Owner & Admin Pages
+  document.querySelectorAll("form[data-no-reload-search]").forEach(function (f) {
+    f.addEventListener("submit", function (e) { e.preventDefault(); });
   });
 
-  // 4. Strict JPG & PDF (<= 2 MB) Client Validation + Gentle JPEG Compression
+  var ownerSearchInp = document.querySelector("[data-owner-search]");
+  var ownerFilterSel = document.querySelector("[data-owner-filter]");
+  if (ownerSearchInp || ownerFilterSel) {
+    var ownerCards = Array.from(document.querySelectorAll("[data-owner-tenant-card]"));
+    var noMatchBox = document.getElementById("owner-no-match");
+    var countEl = document.getElementById("owner-match-count");
+
+    var applyOwnerFilter = function () {
+      var q = ownerSearchInp ? ownerSearchInp.value.trim().toLowerCase() : "";
+      var f = ownerFilterSel ? ownerFilterSel.value : "all";
+      var shown = 0;
+
+      ownerCards.forEach(function (card) {
+        var hay = card.getAttribute("data-search") || "";
+        var okSearch = !q || hay.indexOf(q) !== -1;
+        var okFilter = true;
+        if (f === "pending") okFilter = card.getAttribute("data-approval") === "pending";
+        else if (f === "owner_filled") okFilter = card.getAttribute("data-owner-filled") === "1";
+        else if (f === "unpaid") okFilter = card.getAttribute("data-month-status") !== "paid";
+
+        var vis = okSearch && okFilter;
+        card.style.display = vis ? "" : "none";
+        if (vis) shown += 1;
+      });
+
+      if (noMatchBox) noMatchBox.style.display = shown === 0 ? "" : "none";
+      if (countEl) {
+        var lang = document.documentElement.lang === "hi" ? "hi" : "en";
+        countEl.textContent = lang === "hi"
+          ? ("दिख रहे हैं: " + shown + " / " + ownerCards.length)
+          : ("Showing " + shown + " of " + ownerCards.length);
+      }
+    };
+
+    if (ownerSearchInp) ownerSearchInp.addEventListener("input", applyOwnerFilter);
+    if (ownerFilterSel) ownerFilterSel.addEventListener("change", applyOwnerFilter);
+    applyOwnerFilter();
+  }
+
+  var adminSearchInp = document.querySelector("[data-admin-search-input]");
+  if (adminSearchInp) {
+    var ownerBlocks = Array.from(document.querySelectorAll("[data-admin-owner-block]"));
+    var adminStatusEl = document.getElementById("admin-search-status");
+
+    var applyAdminSearch = function () {
+      var q = adminSearchInp.value.trim().toLowerCase();
+      var visibleOwners = 0;
+
+      ownerBlocks.forEach(function (block) {
+        var ownerBlob = block.getAttribute("data-search") || "";
+        var tenantRows = Array.from(block.querySelectorAll("[data-admin-tenant-row]"));
+        var paymentRows = Array.from(block.querySelectorAll("[data-admin-payment-row]"));
+
+        if (!q) {
+          block.style.display = "";
+          tenantRows.forEach(function (tr) { tr.style.display = ""; });
+          paymentRows.forEach(function (pr) { pr.style.display = ""; });
+          visibleOwners += 1;
+          return;
+        }
+
+        var ownerSelfMatch = ownerBlob.indexOf(q) !== -1;
+        var matchedTenants = 0;
+        tenantRows.forEach(function (tr) {
+          var tBlob = tr.getAttribute("data-search") || "";
+          var match = ownerSelfMatch || tBlob.indexOf(q) !== -1;
+          tr.style.display = match ? "" : "none";
+          if (match) {
+            matchedTenants += 1;
+            if (tBlob.indexOf(q) !== -1) tr.open = true;
+          }
+        });
+
+        var matchedPayments = 0;
+        paymentRows.forEach(function (pr) {
+          var pBlob = pr.getAttribute("data-search") || "";
+          var match = ownerSelfMatch || pBlob.indexOf(q) !== -1;
+          pr.style.display = match ? "" : "none";
+          if (match) matchedPayments += 1;
+        });
+
+        var showBlock = ownerSelfMatch || matchedTenants > 0 || matchedPayments > 0;
+        block.style.display = showBlock ? "" : "none";
+        if (showBlock) {
+          block.open = true;
+          visibleOwners += 1;
+        }
+      });
+
+      if (adminStatusEl) {
+        var lang = document.documentElement.lang === "hi" ? "hi" : "en";
+        adminStatusEl.textContent = q
+          ? (lang === "hi" ? ("मिलान वाले मालिक: " + visibleOwners) : ("Matching owners: " + visibleOwners))
+          : "";
+      }
+    };
+
+    adminSearchInp.addEventListener("input", applyAdminSearch);
+  }
+
+  // 5. Strict JPG & PDF (<= 2 MB) Client Validation + Gentle JPEG Compression
   function isAllowedFile(file) {
     var name = (file.name || "").toLowerCase();
     var type = (file.type || "").toLowerCase();

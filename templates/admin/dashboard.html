@@ -11,29 +11,31 @@
     <div class="stat-val">{{ tenants|length }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">{{ 'कुल दर्ज भुगतान' if lang == 'hi' else 'Total Approved Payments' }}</div>
+    <div class="stat-label">{{ 'कुल मंज़ूर भुगतान' if lang == 'hi' else 'Total Approved Payments' }}</div>
     <div class="stat-val" style="color:#137333;">₹{{ format_inr(total_approved_payments) }}</div>
   </div>
 </div>
 
-{% if tab in ('overview', 'owners') %}
+{% if tab == 'approvals' %}
 <div class="card">
-  <h2 class="card-title">{{ 'मकान मालिक पंजीकरण और मंज़ूरी' if lang == 'hi' else 'Property Owners & Approval Queue' }} ({{ owners|length }})</h2>
-  {% if not owners %}
-    <p class="muted">{{ 'कोई मालिक पंजीकृत नहीं है।' if lang == 'hi' else 'No owners registered yet.' }}</p>
+  <h2 class="card-title">{{ 'मालिक मंज़ूरी कतार (Approval Queue)' if lang == 'hi' else 'Owner Approval Queue' }} ({{ pending_owners|length }})</h2>
+  <p class="muted">
+    {{ 'नए पंजीकृत मालिक और प्रोफ़ाइल बदलने वाले मालिक यहाँ मंज़ूरी के लिए दिखेंगे।' if lang == 'hi' else 'Newly registered owners and owners who updated their profile appear here for approval.' }}
+  </p>
+  {% if not pending_owners %}
+    <p class="muted" style="margin:0;">{{ 'कोई मालिक मंज़ूरी बाकी नहीं है।' if lang == 'hi' else 'No owners waiting for approval.' }}</p>
   {% endif %}
-  {% for ow in owners %}
+  {% for ow in pending_owners %}
   <div class="tenant-item">
     <div class="row-between">
       <div>
         <strong style="font-size:17px;">{{ ow.full_name }}</strong>
         <span class="badge badge-info">{{ ow.owner_code }}</span>
-        <span class="badge badge-{{ ow.approval_status }}">{{ t('status_' ~ ow.approval_status) }}</span>
+        <span class="badge badge-pending">{{ t('status_pending') }}</span>
         <div class="muted">
           {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
           &bull; <a href="tel:{{ ow.phone }}">{{ ow.phone }}</a>
         </div>
-        {% if ow.approval_note %}<div class="muted">{{ ow.approval_note }}</div>{% endif %}
       </div>
       <form method="post" action="/admin/owners/{{ ow.id }}/review" class="inline-actions">
         <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:190px;min-height:38px;">
@@ -43,60 +45,114 @@
     </div>
   </div>
   {% endfor %}
-</div>
-{% endif %}
 
-{% if tab in ('overview', 'tenants') %}
-<div class="card">
-  <h2 class="card-title">{{ 'सभी किरायेदार और उनके सदस्य' if lang == 'hi' else 'All Tenants & Co-Residents' }} ({{ tenants|length }})</h2>
-  {% if not tenants %}
-    <p class="muted">{{ 'कोई किरायेदार नहीं मिला।' if lang == 'hi' else 'No tenants found.' }}</p>
-  {% endif %}
-  {% for item in tenants %}
+  {% if rejected_owners %}
+  <hr class="divider">
+  <h4 style="margin:0 0 8px 0;">{{ 'अस्वीकृत मालिक' if lang == 'hi' else 'Rejected Owners' }} ({{ rejected_owners|length }})</h4>
+  {% for ow in rejected_owners %}
   <div class="tenant-item">
     <div class="row-between">
       <div>
-        <strong>{{ item.full_name }}</strong> ({{ item.tenant_code }})
-        {% if item.room_number %} &bull; {{ item.room_number }}{% endif %}
-        <span class="badge badge-{{ item.approval_status }}">{{ t('status_' ~ item.approval_status) }}</span>
-        <div class="muted">
-          {{ t('owner_name_label') }}: <strong>{{ item.owner_name }}</strong> ({{ item.owner_code }})
-          &bull; {{ t('mobile_number') }}: {{ item.phone or '-' }}
-          &bull; {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }}
-        </div>
-        <div class="muted">
-          {{ t('hometown') }}: {{ item.hometown }} &bull; {{ t('last_location') }}: {{ item.last_location }}
-          &bull; {{ t('aadhaar_number') }}: {{ item.aadhaar_number }}
-          {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
-        </div>
-        <div class="muted">
-          {{ t('people_living_with_tenant') }} ({{ item.members|length }}):
-          {% for m in item.members %}
-            {{ m.full_name }} ({{ m.relation }}, {{ id_type_label(m.id_type) }}: {{ m.id_number }}{% if m.id_doc_path %}, <a href="/docs/{{ m.id_doc_path }}" target="_blank">{{ t('view_doc') }}</a>{% endif %}){% if not loop.last %}; {% endif %}
-          {% else %}
-            {{ 'कोई अतिरिक्त सदस्य नहीं' if lang == 'hi' else 'None' }}
-          {% endfor %}
-        </div>
+        <strong>{{ ow.full_name }}</strong> ({{ ow.owner_code }}) &mdash; {{ ow.property_name }} &bull; {{ ow.phone }}
+        {% if ow.approval_note %}<div class="muted">{{ ow.approval_note }}</div>{% endif %}
       </div>
+      <form method="post" action="/admin/owners/{{ ow.id }}/review" class="inline-actions">
+        <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
+      </form>
     </div>
   </div>
   {% endfor %}
-</div>
-{% endif %}
-
-{% if tab in ('overview', 'payments') %}
-<div class="card">
-  <h2 class="card-title">{{ 'सभी भुगतान लेन-देन' if lang == 'hi' else 'All Payments Across Properties' }} ({{ payments|length }})</h2>
-  {% if not payments %}
-    <p class="muted">{{ 'अभी कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments recorded yet.' }}</p>
   {% endif %}
-  {% for p in payments %}
-  <div class="tenant-item">
+</div>
+
+{% elif tab == 'by_owner' %}
+<div class="card">
+  <h2 class="card-title">{{ 'मालिक चुनें (किरायेदार व भुगतान देखें)' if lang == 'hi' else 'Select Owner to View Tenants & Payments' }}</h2>
+  <form method="get" action="/admin" class="inline-actions">
+    <input type="hidden" name="tab" value="by_owner">
+    <select name="owner_id" onchange="this.form.submit()" style="flex:1;min-width:240px;">
+      {% for ow in owners %}
+      <option value="{{ ow.id }}" {{ 'selected' if selected_owner and selected_owner.id == ow.id else '' }}>
+        {{ ow.owner_code }} — {{ ow.full_name }} ({{ ow.property_name }}) [{{ t('status_' ~ ow.approval_status) }}]
+      </option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-primary btn-sm">{{ 'देखें' if lang == 'hi' else 'View' }}</button>
+  </form>
+</div>
+
+{% if selected_owner %}
+<div class="card">
+  <div class="row-between">
+    <div>
+      <h3 class="card-title" style="margin:0;">{{ selected_owner.full_name }} ({{ selected_owner.owner_code }})</h3>
+      <div class="muted">
+        {{ selected_owner.property_name }}{% if selected_owner.property_address %} — {{ selected_owner.property_address }}{% endif %}
+        &bull; <a href="tel:{{ selected_owner.phone }}">{{ selected_owner.phone }}</a>
+      </div>
+    </div>
+    <span class="badge badge-{{ selected_owner.approval_status }}">{{ t('status_' ~ selected_owner.approval_status) }}</span>
+  </div>
+
+  <hr class="divider">
+  <h4 style="margin:0 0 8px 0;">{{ t('nav_tenants') }} ({{ selected_owner.tenants|length }})</h4>
+  {% if not selected_owner.tenants %}
+    <p class="muted">{{ 'इस मालिक के पास अभी कोई किरायेदार नहीं है।' if lang == 'hi' else 'No tenants under this owner yet.' }}</p>
+  {% endif %}
+  {% for item in selected_owner.tenants %}
+  <details class="tenant-item" style="margin-bottom:8px;">
+    <summary style="cursor:pointer;list-style:none;">
+      <div class="row-between">
+        <div>
+          <strong style="font-size:16px;color:#0f62fe;text-decoration:underline;">{{ item.full_name }}</strong>
+          <span class="muted">({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})</span>
+          <div class="muted" style="font-size:13px;">
+            {{ t('mobile_number') }}: {{ item.phone or '-' }} &bull;
+            {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }} &bull;
+            {{ t('total_occupants_owner_pov') }}: <strong>{{ item.occupants_count }}</strong>
+          </div>
+        </div>
+        <span class="badge badge-{{ item.approval_status }}">{{ t('status_' ~ item.approval_status) }}</span>
+      </div>
+    </summary>
+    <hr class="divider">
+    <div class="muted" style="font-size:14px;">
+      <div><strong>{{ t('hometown') }}:</strong> {{ item.hometown }} &bull; <strong>{{ t('last_location') }}:</strong> {{ item.last_location }}</div>
+      <div><strong>{{ t('aadhaar_number') }}:</strong> {{ item.aadhaar_number }}
+        {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+      </div>
+      <div><strong>{{ t('emergency_contact_title') }}:</strong> {{ item.emergency_contact_name }} — {{ item.emergency_contact_phone }}</div>
+      <div style="margin-top:8px;"><strong>{{ t('people_living_with_tenant') }} ({{ item.members|length }}):</strong></div>
+      {% if not item.members %}
+        <div>{{ 'कोई अतिरिक्त सदस्य नहीं' if lang == 'hi' else 'Living alone (no additional people)' }}</div>
+      {% else %}
+        <ul style="margin:4px 0 0 18px;padding:0;">
+          {% for m in item.members %}
+          <li>
+            <strong>{{ m.full_name }}</strong> ({{ m.relation }}{% if m.age %}, {{ m.age }} yrs{% endif %}) —
+            {{ id_type_label(m.id_type) }}: {{ m.id_number }}
+            {% if m.id_doc_path %}(<a href="/docs/{{ m.id_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+            <span class="badge badge-{{ 'approved' if m.status == 'approved' else 'pending' }}">{{ t('status_' ~ m.status) }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    </div>
+  </details>
+  {% endfor %}
+
+  <hr class="divider">
+  <h4 style="margin:0 0 8px 0;">{{ t('nav_payments') }} ({{ selected_owner.payments|length }})</h4>
+  {% if not selected_owner.payments %}
+    <p class="muted">{{ 'इस मालिक के पास अभी कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments recorded under this owner yet.' }}</p>
+  {% endif %}
+  {% for p in selected_owner.payments %}
+  <div class="tenant-item" style="margin-bottom:8px;">
     <div class="row-between">
       <div>
-        <strong>{{ p.tenant_name }}</strong> ({{ p.owner_code }}) &bull; {{ p.billing_month }} &mdash; <strong>₹{{ format_inr(p.amount_paid) }}</strong>
+        <strong>{{ p.tenant_name }}</strong> &bull; {{ p.billing_month }} &mdash; <strong>₹{{ format_inr(p.amount_paid) }}</strong>
         <span class="badge badge-{{ p.approval_status }}">{{ t('status_' ~ p.approval_status) }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;">
           {{ payment_method_label(p.payment_method) }} &bull; {{ p.payment_date }}
           {% if p.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ p.transaction_id }}</strong>{% endif %}
           {% if p.screenshot_path %} &bull; <a href="/docs/{{ p.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
@@ -106,6 +162,112 @@
   </div>
   {% endfor %}
 </div>
+{% endif %}
+
+{% else %}
+<!-- ALL TAB: All Owners -> Tenants (clickable to see co-residents) -> Payments, with instant live search -->
+<div class="card">
+  <h2 class="card-title">{{ 'सभी मालिक, किरायेदार और भुगतान' if lang == 'hi' else 'All Owners, Tenants & Payments' }}</h2>
+  <form class="stack" data-no-reload-search="1">
+    <input type="text"
+           data-admin-search-input="1"
+           autocomplete="off"
+           placeholder="{{ 'नाम, मोबाइल, कमरा, या ID से खोजें (पेज रीलोड नहीं होगा)...' if lang == 'hi' else 'Search easily by owner, tenant, co-resident name, room, or phone...' }}">
+    <div class="muted" id="admin-search-status"></div>
+  </form>
+</div>
+
+{% if not owners %}
+<div class="card muted">{{ 'कोई मालिक पंजीकृत नहीं है।' if lang == 'hi' else 'No owners registered yet.' }}</div>
+{% endif %}
+
+{% for ow in owners %}
+<details class="card" data-admin-owner-block="1" data-search="{{ ow.search_blob }}">
+  <summary style="cursor:pointer;list-style:none;">
+    <div class="row-between">
+      <div>
+        <strong style="font-size:18px;color:#0b2545;">{{ ow.full_name }}</strong>
+        <span class="badge badge-info">{{ ow.owner_code }}</span>
+        <span class="badge badge-{{ ow.approval_status }}">{{ t('status_' ~ ow.approval_status) }}</span>
+        <div class="muted">
+          {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
+          &bull; <a href="tel:{{ ow.phone }}">{{ ow.phone }}</a>
+          &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
+          &bull; {{ t('nav_payments') }}: <strong>{{ ow.payments|length }}</strong>
+        </div>
+      </div>
+      <span class="muted" style="font-size:13px;">{{ 'खोलने के लिए क्लिक करें' if lang == 'hi' else 'Click to expand' }} &#9662;</span>
+    </div>
+  </summary>
+
+  <hr class="divider">
+  <h4 style="margin:0 0 8px 0;">{{ t('nav_tenants') }} ({{ ow.tenants|length }})</h4>
+  {% if not ow.tenants %}
+    <p class="muted">{{ 'कोई किरायेदार नहीं है।' if lang == 'hi' else 'No tenants under this owner.' }}</p>
+  {% endif %}
+  {% for item in ow.tenants %}
+  <details class="tenant-item" data-admin-tenant-row="1" data-search="{{ item.search_blob }}">
+    <summary style="cursor:pointer;list-style:none;">
+      <div class="row-between">
+        <div>
+          <strong style="font-size:16px;color:#0f62fe;text-decoration:underline;">{{ item.full_name }}</strong>
+          <span class="muted">({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})</span>
+          <div class="muted" style="font-size:13px;">
+            {{ t('mobile_number') }}: {{ item.phone or '-' }} &bull;
+            {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }} &bull;
+            {{ t('total_occupants_owner_pov') }}: <strong>{{ item.occupants_count }}</strong>
+          </div>
+        </div>
+        <span class="badge badge-{{ item.approval_status }}">{{ t('status_' ~ item.approval_status) }}</span>
+      </div>
+    </summary>
+    <hr class="divider">
+    <div class="muted" style="font-size:14px;">
+      <div><strong>{{ t('hometown') }}:</strong> {{ item.hometown }} &bull; <strong>{{ t('last_location') }}:</strong> {{ item.last_location }}</div>
+      <div><strong>{{ t('aadhaar_number') }}:</strong> {{ item.aadhaar_number }}
+        {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+      </div>
+      <div><strong>{{ t('emergency_contact_title') }}:</strong> {{ item.emergency_contact_name }} — {{ item.emergency_contact_phone }}</div>
+      <div style="margin-top:6px;"><strong>{{ t('people_living_with_tenant') }} ({{ item.members|length }}):</strong></div>
+      {% if not item.members %}
+        <div>{{ 'कोई अतिरिक्त सदस्य नहीं' if lang == 'hi' else 'Living alone (no additional people)' }}</div>
+      {% else %}
+        <ul style="margin:4px 0 0 18px;padding:0;">
+          {% for m in item.members %}
+          <li>
+            <strong>{{ m.full_name }}</strong> ({{ m.relation }}{% if m.age %}, {{ m.age }} yrs{% endif %}) —
+            {{ id_type_label(m.id_type) }}: {{ m.id_number }}
+            {% if m.id_doc_path %}(<a href="/docs/{{ m.id_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    </div>
+  </details>
+  {% endfor %}
+
+  <hr class="divider">
+  <h4 style="margin:0 0 8px 0;">{{ t('nav_payments') }} ({{ ow.payments|length }})</h4>
+  {% if not ow.payments %}
+    <p class="muted" style="margin:0;">{{ 'कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments under this owner.' }}</p>
+  {% endif %}
+  {% for p in ow.payments %}
+  <div class="tenant-item" data-admin-payment-row="1" data-search="{{ p.search_blob }}" style="margin-bottom:8px;">
+    <div class="row-between">
+      <div>
+        <strong>{{ p.tenant_name }}</strong> &bull; {{ p.billing_month }} &mdash; <strong>₹{{ format_inr(p.amount_paid) }}</strong>
+        <span class="badge badge-{{ p.approval_status }}">{{ t('status_' ~ p.approval_status) }}</span>
+        <div class="muted" style="font-size:13px;">
+          {{ payment_method_label(p.payment_method) }} &bull; {{ p.payment_date }}
+          {% if p.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ p.transaction_id }}</strong>{% endif %}
+          {% if p.screenshot_path %} &bull; <a href="/docs/{{ p.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</details>
+{% endfor %}
 {% endif %}
 
 {% endblock %}

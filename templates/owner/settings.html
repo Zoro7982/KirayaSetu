@@ -7,7 +7,10 @@
     <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
   </div>
   <div class="alert alert-info" style="font-size:14px;">
-    {{ t('owner_id_label') }}: <strong>{{ owner.owner_code }}</strong>
+    <div>{{ t('owner_id_label') }}: <strong>{{ owner.owner_code }}</strong></div>
+    <div style="margin-top:4px;font-weight:500;">
+      {{ 'नाम, मोबाइल, बिल्डिंग या पता बदलने पर खाता दोबारा सक्रिय होने के लिए एडमिन की मंज़ूरी जरूरी होगी।' if lang == 'hi' else 'Updating your Name, Mobile, Property Name, or Address will require Admin approval before your account is active again.' }}
+    </div>
   </div>
   <form method="post" action="/owner/settings">
     <div class="grid-2">

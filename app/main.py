@@ -448,20 +448,24 @@ async def hidden_admin_login(
 
 
 @app.get("/admin", response_class=HTMLResponse)
-async def admin_dashboard(request: Request, tab: str = "overview"):
+async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""):
     user = await get_current_user(request)
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
 
-    if tab not in ("overview", "owners", "tenants", "payments"):
-        tab = "overview"
+    if tab not in ("all", "by_owner", "approvals"):
+        tab = "all"
 
     owners = await db.select("owners", user.access_token, {"order": "created_at.desc"})
     tenants = await db.select("tenants", user.access_token, {"order": "created_at.desc"})
     members = await db.select("household_members", user.access_token, {"is_active": "eq.true", "order": "created_at.asc"})
-    payments = await db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "200"})
+    payments = await db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "500"})
 
     owner_map = {o["id"]: o for o in owners}
+    for ow in owners:
+        ow["tenants"] = []
+        ow["payments"] = []
+
     members_by_tenant: Dict[str, List[Dict[str, Any]]] = {}
     for m in members:
         members_by_tenant.setdefault(m["tenant_id"], []).append(m)
@@ -472,7 +476,24 @@ async def admin_dashboard(request: Request, tab: str = "overview"):
         item["owner_name"] = ow.get("full_name", "-")
         item["owner_code"] = ow.get("owner_code", "-")
         item["members"] = members_by_tenant.get(item["id"], [])
+        member_text = " ".join(
+            f"{m.get('full_name', '')} {m.get('relation', '')} {m.get('id_number', '')}"
+            for m in item["members"]
+        )
+        item["search_blob"] = " ".join(
+            [
+                str(item.get("full_name", "")),
+                str(item.get("tenant_code", "")),
+                str(item.get("room_number", "")),
+                str(item.get("phone") or ""),
+                str(item.get("hometown", "")),
+                str(item.get("aadhaar_number", ""))[-4:],
+                member_text,
+            ]
+        ).lower()
         tenant_map[item["id"]] = item
+        if item["owner_id"] in owner_map:
+            owner_map[item["owner_id"]]["tenants"].append(item)
 
     total_approved_payments = 0.0
     for p in payments:
@@ -480,15 +501,38 @@ async def admin_dashboard(request: Request, tab: str = "overview"):
         ow_info = owner_map.get(p["owner_id"], {})
         p["tenant_name"] = t_info.get("full_name", "-")
         p["owner_code"] = ow_info.get("owner_code", "-")
+        p["search_blob"] = " ".join(
+            [
+                str(p.get("tenant_name", "")),
+                str(p.get("billing_month", "")),
+                str(p.get("transaction_id", "")),
+                str(p.get("payment_method", "")),
+            ]
+        ).lower()
         if p.get("approval_status") == "approved":
             total_approved_payments += float(p.get("amount_paid") or 0)
+        if p["owner_id"] in owner_map:
+            owner_map[p["owner_id"]]["payments"].append(p)
+
+    for ow in owners:
+        ow["search_blob"] = " ".join(
+            [
+                str(ow.get("full_name", "")),
+                str(ow.get("owner_code", "")),
+                str(ow.get("property_name", "")),
+                str(ow.get("property_address", "")),
+                str(ow.get("phone", "")),
+            ]
+        ).lower()
 
     pending_owners = [o for o in owners if o.get("approval_status") == "pending"]
+    rejected_owners = [o for o in owners if o.get("approval_status") == "rejected"]
+    selected_owner = owner_map.get(owner_id) if owner_id else (owners[0] if owners else None)
+
     nav_map = {
-        "overview": "admin_overview",
-        "owners": "admin_owners",
-        "tenants": "admin_tenants",
-        "payments": "admin_payments",
+        "all": "admin_all",
+        "by_owner": "admin_by_owner",
+        "approvals": "admin_approvals",
     }
 
     return render(
@@ -499,9 +543,12 @@ async def admin_dashboard(request: Request, tab: str = "overview"):
         {
             "page_title": "Admin Console",
             "active_nav": nav_map[tab],
+            "nav_badge": len(pending_owners),
             "tab": tab,
             "owners": owners,
             "pending_owners": pending_owners,
+            "rejected_owners": rejected_owners,
+            "selected_owner": selected_owner,
             "tenants": tenants,
             "payments": payments,
             "total_approved_payments": total_approved_payments,
@@ -522,10 +569,10 @@ async def admin_review_owner(
     try:
         await db.rpc("admin_review_owner", user.access_token, {"p_owner_id": owner_id, "p_decision": decision, "p_note": note.strip()})
     except SupabaseError as exc:
-        return redirect_with_flash("/admin", "error", exc.message, exc.message_hi, user)
+        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
     msg_en = "Owner approved!" if decision == "approve" else "Owner rejected."
     msg_hi = "मालिक को मंज़ूरी मिल गई!" if decision == "approve" else "मालिक अस्वीकार किया गया।"
-    return redirect_with_flash("/admin", "success", msg_en, msg_hi, user)
+    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
 
 
 # ---------------------------------------------------------------------------
@@ -632,34 +679,6 @@ async def owner_dashboard(
         item["month_status"] = m_status
         enriched.append(item)
 
-    q_clean = q.strip().lower()
-    filtered: List[Dict[str, Any]] = []
-    for item in enriched:
-        if q_clean:
-            hay = " ".join(
-                [
-                    str(item.get("full_name", "")),
-                    str(item.get("room_number", "")),
-                    str(item.get("phone") or ""),
-                    str(item.get("tenant_code", "")),
-                    str(item.get("aadhaar_number", ""))[-4:],
-                ]
-            ).lower()
-            if q_clean not in hay:
-                continue
-        if filter == "pending" and item.get("approval_status") != "pending":
-            continue
-        if filter == "owner_filled" and not item.get("created_by_owner", False):
-            continue
-        if filter == "unpaid" and item["month_status"] == "paid":
-            continue
-        filtered.append(item)
-
-    per_page = 25
-    total_pages = max(1, math.ceil(len(filtered) / per_page))
-    page = max(1, min(page, total_pages))
-    page_items = filtered[(page - 1) * per_page : page * per_page]
-
     return render(
         request,
         "owner/dashboard.html",
@@ -671,7 +690,7 @@ async def owner_dashboard(
             "nav_badge": pending_approvals,
             "owner_approved": True,
             "owner": owner,
-            "tenants": page_items,
+            "tenants": enriched,
             "stats": {
                 "total_tenants": len(tenants),
                 "pending_approvals": pending_approvals,
@@ -680,8 +699,6 @@ async def owner_dashboard(
             },
             "q": q,
             "f": filter,
-            "page": page,
-            "total_pages": total_pages,
         },
     )
 
@@ -1427,22 +1444,39 @@ async def owner_settings_save(
     clean_phone = normalize_phone(phone)
     if len(clean_phone) != 10:
         return redirect_with_flash("/owner/settings", "error", "Enter a valid 10-digit phone number.", "सही 10 अंकों का मोबाइल नंबर डालें।", user)
+    clean_name = full_name.strip()
+    clean_prop = property_name.strip() or "Rental Property"
+    clean_addr = property_address.strip()
+    changed = (
+        clean_name != owner.get("full_name", "")
+        or clean_phone != owner.get("phone", "")
+        or clean_prop != owner.get("property_name", "")
+        or clean_addr != owner.get("property_address", "")
+    )
     try:
         await db.update(
             "owners",
             user.access_token,
             {"id": f"eq.{user.user_id}"},
             {
-                "full_name": full_name.strip(),
+                "full_name": clean_name,
                 "phone": clean_phone,
-                "property_name": property_name.strip() or "Rental Property",
-                "property_address": property_address.strip(),
+                "property_name": clean_prop,
+                "property_address": clean_addr,
             },
             returning=False,
         )
     except SupabaseError as exc:
         return redirect_with_flash("/owner/settings", "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash("/owner/settings", "success", "Owner profile updated!", "मालिक की प्रोफ़ाइल अपडेट हो गई!", user)
+    if changed:
+        return redirect_with_flash(
+            "/owner",
+            "info",
+            "Owner profile updated! Waiting for Admin approval.",
+            "मालिक की प्रोफ़ाइल अपडेट हो गई! एडमिन की मंज़ूरी की प्रतीक्षा है।",
+            user,
+        )
+    return redirect_with_flash("/owner/settings", "success", "Owner profile unchanged.", "प्रोफ़ाइल सेव है।", user)
 
 
 @app.post("/change-pin")
@@ -1969,7 +2003,7 @@ async def tenant_log_payment(
     return redirect_with_flash(
         "/tenant/payments",
         "success",
-        "Payment logged! You have 18 minutes (0.30 hr) to edit if needed.",
+        "Payment logged! You have 18 minutes to edit if needed.",
         "भुगतान दर्ज हो गया! गलती होने पर आप अगले 18 मिनट तक इसे बदल सकते हैं।",
         user,
     )

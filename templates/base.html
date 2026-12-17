@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ t('app_name') }} — {{ page_title or t('app_tagline') }}</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
 </head>
 <body>
   <header class="topbar">
@@ -51,10 +51,12 @@
     </nav>
     {% elif user and user.role == 'admin' %}
     <nav class="desktop-nav" aria-label="Admin Navigation">
-      <a href="/admin" class="nav-tab {{ 'active' if active_nav == 'admin_overview' else '' }}">{{ 'एडमिन डैशबोर्ड' if lang == 'hi' else 'Admin Overview' }}</a>
-      <a href="/admin?tab=owners" class="nav-tab {{ 'active' if active_nav == 'admin_owners' else '' }}">{{ 'मालिक' if lang == 'hi' else 'Owners' }}</a>
-      <a href="/admin?tab=tenants" class="nav-tab {{ 'active' if active_nav == 'admin_tenants' else '' }}">{{ 'किरायेदार' if lang == 'hi' else 'Tenants' }}</a>
-      <a href="/admin?tab=payments" class="nav-tab {{ 'active' if active_nav == 'admin_payments' else '' }}">{{ 'भुगतान' if lang == 'hi' else 'Payments' }}</a>
+      <a href="/admin?tab=all" class="nav-tab {{ 'active' if active_nav == 'admin_all' else '' }}">{{ 'सभी (खोजें)' if lang == 'hi' else 'All' }}</a>
+      <a href="/admin?tab=by_owner" class="nav-tab {{ 'active' if active_nav == 'admin_by_owner' else '' }}">{{ 'मालिक चुनें' if lang == 'hi' else 'By Owner' }}</a>
+      <a href="/admin?tab=approvals" class="nav-tab {{ 'active' if active_nav == 'admin_approvals' else '' }}">
+        {{ t('nav_approvals') }}
+        {% if nav_badge and nav_badge > 0 %}<span class="nav-badge">{{ nav_badge }}</span>{% endif %}
+      </a>
     </nav>
     {% endif %}
 
@@ -83,8 +85,16 @@
       {{ t('nav_notifications') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
     </a>
   </nav>
+  {% elif user and user.role == 'admin' %}
+  <nav class="bottom-nav" aria-label="Mobile Admin Navigation">
+    <a href="/admin?tab=all" class="{{ 'active' if active_nav == 'admin_all' else '' }}">{{ 'सभी' if lang == 'hi' else 'All' }}</a>
+    <a href="/admin?tab=by_owner" class="{{ 'active' if active_nav == 'admin_by_owner' else '' }}">{{ 'मालिक चुनें' if lang == 'hi' else 'By Owner' }}</a>
+    <a href="/admin?tab=approvals" class="{{ 'active' if active_nav == 'admin_approvals' else '' }}">
+      {{ t('nav_approvals') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
+    </a>
+  </nav>
   {% endif %}
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

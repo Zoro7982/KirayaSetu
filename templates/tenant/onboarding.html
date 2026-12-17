@@ -109,22 +109,16 @@
     <h3 class="card-title">{{ t('people_living_with_you') }}</h3>
     <div class="form-group">
       <label for="tenant_num_people">{{ t('num_people_tenant_pov') }}</label>
-      <div class="inline-actions">
-        <input id="tenant_num_people"
-               name="num_co_residents"
-               type="number"
-               inputmode="numeric"
-               min="0"
-               max="20"
-               required
-               value=""
-               style="flex:1;"
-               placeholder="{{ '0 (यदि अकेले रहते हैं) या 1, 2...' if lang == 'hi' else 'Enter 0 if living alone, or 1, 2...' }}"
-               data-coresident-target="tenant-coresidents-box">
-        <button type="button" class="btn btn-outline btn-sm" data-coresident-trigger="tenant_num_people">
-          {{ 'फॉर्म खोलें' if lang == 'hi' else 'Open Columns' }}
-        </button>
-      </div>
+      <input id="tenant_num_people"
+             name="num_co_residents"
+             type="number"
+             inputmode="numeric"
+             min="0"
+             max="20"
+             required
+             value=""
+             placeholder="{{ '0 (यदि अकेले रहते हैं) या 1, 2...' if lang == 'hi' else 'Enter 0 if living alone, or 1, 2...' }}"
+             data-coresident-target="tenant-coresidents-box">
       <div class="help-text">
         {{ 'पहले साथ रहने वाले लोगों की संख्या लिखें, फिर नीचे खुलने वाले सभी सदस्यों की जानकारी व आईडी (JPG/PDF) अनिवार्य रूप से भरें।' if lang == 'hi' else 'First enter how many people will live with you, then fill compulsory details and IDs for each person below.' }}
       </div>

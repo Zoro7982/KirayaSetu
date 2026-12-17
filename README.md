@@ -9,7 +9,7 @@ A lightweight Python (FastAPI) + Supabase web app designed for **non-technical u
   - **Tenant**: Self-registers and fills Name, Hometown, Previous Address, Aadhaar Number + Upload, Optional Secondary ID + Upload, Emergency Contact, and compulsory Co-Resident details.
 - **Owner Contact & Owner ID on Approval**: Tenant UI prominently displays **"Subject to Owner Approval"** along with the Owner's Name, **Owner ID (`OWN-1001`)**, and tap-to-call phone number.
 - **Rent Fixing & Automatic Rent-Increase Notifications**: Increasing monthly rent records `rent_history` and automatically triggers a bilingual (English + Hindi) notification.
-- **Payments & 18-Minute (`0.30 hour`) Edit Window**:
+- **Payments & 18-Minute Edit Window**:
   - **Cash** payments stay pending until Owner approval while retaining the 18-minute edit window.
   - **UPI / Bank Transfer / Other** modes dynamically show and require **Transaction ID** and **Payment Screenshot**.
   - After 18 minutes, Postgres RLS & triggers lock edits so only the Owner can update the payment.
