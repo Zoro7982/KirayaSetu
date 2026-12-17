@@ -219,6 +219,19 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "hi": "चेतावनी: इससे यह किरायेदार और उनका सारा डेटा (प्रोफ़ाइल, सह-निवासी, भुगतान, किराया इतिहास, सूचनाएं, अपलोड दस्तावेज़ और लॉग इन खाता) हमेशा के लिए डिलीट हो जाएगा। इसे वापस नहीं लाया जा सकता!",
     },
     "admin_confirm_delete_btn": {"en": "Yes, Permanently Delete All Data", "hi": "हाँ, सारा डेटा हमेशा के लिए हटाएँ"},
+    "nav_admin_non_active": {"en": "Non-Active", "hi": "निष्क्रिय खाते"},
+    "admin_remove_owner_btn": {"en": "Remove Owner (Non-Active)", "hi": "मालिक हटाएँ (निष्क्रिय सूची में भेजें)"},
+    "admin_remove_owner_warning": {
+        "en": "WARNING: Moving this Owner to Non-Active Users will also disable and move all linked tenants and data to Non-Active Users.",
+        "hi": "चेतावनी: इस मालिक को निष्क्रिय सूची में भेजने से इनसे जुड़े सभी किरायेदार व खाते भी निष्क्रिय हो जाएंगे और निष्क्रिय सूची में चले जाएंगे।",
+    },
+    "admin_confirm_remove_owner_btn": {"en": "Yes, Move Owner & Tenants to Non-Active", "hi": "हाँ, मालिक व किरायेदारों को निष्क्रिय करें"},
+    "admin_restore_owner_btn": {"en": "Restore Owner & Tenants", "hi": "मालिक व किरायेदार वापस बहाल करें"},
+    "admin_perm_delete_owner_btn": {"en": "Delete Owner & All Data Permanently", "hi": "मालिक व सारा जुड़ा डेटा हमेशा के लिए हटाएँ"},
+    "admin_perm_delete_owner_warning": {
+        "en": "CRITICAL WARNING: This will permanently delete this Owner AND ALL linked tenants, co-residents, payments, rent history, uploaded documents, and login accounts. This cannot be undone!",
+        "hi": "गंभीर चेतावनी: इससे यह मालिक और इनसे जुड़े सभी किरायेदार, सह-निवासी, भुगतान, किराया इतिहास, अपलोड दस्तावेज़ व लॉग इन खाते हमेशा के लिए डिलीट हो जाएंगे। इसे वापस नहीं लाया जा सकता!",
+    },
 }
 
 

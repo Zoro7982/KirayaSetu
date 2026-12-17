@@ -1,7 +1,8 @@
 """Owner screens for KirayaSetu Android app."""
 
+import asyncio
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import uuid
 import flet as ft
 
@@ -30,6 +31,76 @@ from ui_helpers import (
     wrap_row,
 )
 from validators import current_billing_month, format_inr, normalize_phone, parse_whole_number
+
+
+async def _fetch_owner_data(state: AppState) -> Dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    owner, active_tenants, old_tenants, members, payments = await asyncio.gather(
+        state.api.select("owners", state.access_token, {"id": f"eq.{state.user_id}"}, single=True),
+        state.api.select("tenants", state.access_token, {"owner_id": f"eq.{state.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,created_at.desc"}),
+        state.api.select("tenants", state.access_token, {"owner_id": f"eq.{state.user_id}", "lifecycle_status": "eq.vacated", "retention_until": f"gt.{now_iso}", "order": "vacated_at.desc"}),
+        state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
+        state.api.select("payments", state.access_token, {"owner_id": f"eq.{state.user_id}", "order": "created_at.desc", "limit": "200"}),
+    )
+    return {
+        "owner": owner,
+        "active_tenants": active_tenants,
+        "old_tenants": old_tenants,
+        "members": members,
+        "payments": payments,
+    }
+
+
+def _sync_owner_bg(state: AppState) -> None:
+    if state.extra.get("owner_syncing"):
+        return
+
+    async def _job() -> None:
+        state.extra["owner_syncing"] = True
+        try:
+            fresh = await _fetch_owner_data(state)
+            prev = state.extra.get("owner_cache")
+            state.extra["owner_cache"] = fresh
+            if state.role == "owner" and state.access_token and not state.extra.get("owner_subview") and fresh != prev:
+                await render_owner_screen(state, from_bg=True)
+        except Exception:
+            pass
+        finally:
+            state.extra["owner_syncing"] = False
+
+    state.page.run_task(_job)
+
+
+def _run_optimistic_owner(
+    state: AppState,
+    mutate_cache: Callable[[Dict[str, Any]], None],
+    remote_call: Callable[[], Any],
+    success_msg: str,
+) -> None:
+    cache = state.extra.get("owner_cache")
+    if cache:
+        mutate_cache(cache)
+    show_snack(state, success_msg)
+    state.page.run_task(render_owner_screen, state, True)
+
+    async def _bg() -> None:
+        try:
+            await remote_call()
+            fresh = await _fetch_owner_data(state)
+            state.extra["owner_cache"] = fresh
+            if state.role == "owner" and state.access_token and not state.extra.get("owner_subview"):
+                await render_owner_screen(state, from_bg=True)
+        except Exception as exc:
+            show_api_error(state, exc)
+            try:
+                fresh = await _fetch_owner_data(state)
+                state.extra["owner_cache"] = fresh
+                if state.role == "owner" and state.access_token:
+                    await render_owner_screen(state, from_bg=True)
+            except Exception:
+                pass
+
+    state.page.run_task(_bg)
 
 
 async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None:
@@ -410,15 +481,29 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             except Exception as exc:
                 show_api_error(state, exc)
 
-        async def do_confirm_vac() -> None:
-            try:
-                await state.api.invoke("auth-pin", {"action": "owner_confirm_vacate", "tenant_id": tenant_id}, state.access_token)
-                show_snack(state, "Tenant vacated confirmed! Data saved in Old Tenants for 6 months.")
-                state.extra.pop("owner_subview", None)
-                state.owner_tab = 3
-                await render_owner_screen(state)
-            except Exception as exc:
-                show_api_error(state, exc)
+        def do_confirm_vac() -> None:
+            def mutate(c: Dict[str, Any]) -> None:
+                moved = None
+                keep = []
+                for x in c["active_tenants"]:
+                    if x["id"] == tenant_id:
+                        moved = dict(x)
+                        moved["lifecycle_status"] = "vacated"
+                        moved["vacated_at"] = datetime.now(timezone.utc).isoformat()
+                    else:
+                        keep.append(x)
+                c["active_tenants"] = keep
+                if moved:
+                    c["old_tenants"].insert(0, moved)
+
+            state.extra.pop("owner_subview", None)
+            state.owner_tab = 3
+            _run_optimistic_owner(
+                state,
+                mutate,
+                lambda: state.api.invoke("auth-pin", {"action": "owner_confirm_vacate", "tenant_id": tenant_id}, state.access_token),
+                "Tenant vacated! Saved in Old Tenants (syncing)...",
+            )
 
         controls.append(
             card(
@@ -448,15 +533,18 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             )
         )
 
-        # Delete Tenant with explicit warning
-        async def do_delete_tenant() -> None:
-            try:
-                await state.api.invoke("auth-pin", {"action": "owner_delete_tenant", "tenant_id": tenant_id}, state.access_token)
-                show_snack(state, "Tenant deleted and login account removed.")
-                state.extra.pop("owner_subview", None)
-                await render_owner_screen(state)
-            except Exception as exc:
-                show_api_error(state, exc)
+        # Delete Tenant with explicit warning (optimistic + background sync)
+        def do_delete_tenant() -> None:
+            def mutate(c: Dict[str, Any]) -> None:
+                c["active_tenants"] = [x for x in c["active_tenants"] if x["id"] != tenant_id]
+
+            state.extra.pop("owner_subview", None)
+            _run_optimistic_owner(
+                state,
+                mutate,
+                lambda: state.api.invoke("auth-pin", {"action": "owner_delete_tenant", "tenant_id": tenant_id}, state.access_token),
+                "Tenant deleted! Syncing in background...",
+            )
 
         controls.append(
             card(
@@ -489,13 +577,21 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
     mount_screen(state, make_appbar(state, tenant["full_name"], back_cb=go_back), ft.ListView(expand=True, spacing=10, controls=controls))
 
 
-async def render_owner_screen(state: AppState) -> None:
+async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
     lang = state.lang
-    try:
-        owner = await state.api.select("owners", state.access_token, {"id": f"eq.{state.user_id}"}, single=True)
-    except Exception as exc:
-        show_api_error(state, exc)
-        return
+    cache = state.extra.get("owner_cache")
+    if cache is None:
+        mount_screen(state, make_appbar(state, t("app_name", lang)), ft.Column([ft.ProgressBar(), ft.Text("Loading...", color=MUTED)], spacing=10))
+        try:
+            cache = await _fetch_owner_data(state)
+            state.extra["owner_cache"] = cache
+        except Exception as exc:
+            show_api_error(state, exc)
+            return
+    elif not from_bg and not state.extra.get("owner_subview"):
+        _sync_owner_bg(state)
+
+    owner = cache.get("owner")
     if not owner:
         show_snack(state, "Owner profile not found.", is_error=True)
         return
@@ -511,7 +607,7 @@ async def render_owner_screen(state: AppState) -> None:
                 wrap_row([ft.Text(owner["property_name"], size=18, weight=ft.FontWeight.BOLD, color=NAVY), status_badge(owner.get("approval_status", "pending"))]),
                 ft.Text(f"{t('owner_id', lang)}: {owner.get('owner_code', '-')}", color=BLUE, weight=ft.FontWeight.W_600),
                 ft.Text("Your property owner account is waiting for Admin approval." if owner.get("approval_status") == "pending" else f"Rejected: {owner.get('approval_note', '')}", size=14),
-                ft.OutlinedButton(content="Edit Profile Settings", on_click=lambda _: state.extra.update({"owner_subview": "settings"}) or state.page.run_task(render_owner_screen, state)),
+                ft.OutlinedButton(content="Edit Profile Settings", on_click=lambda _: state.extra.update({"owner_subview": "settings"}) or state.page.run_task(render_owner_screen, state, True)),
             ]
         )
         mount_screen(state, make_appbar(state, t("app_name", lang)), ft.ListView(expand=True, controls=[c]))
@@ -525,11 +621,10 @@ async def render_owner_screen(state: AppState) -> None:
         return
 
     month = current_billing_month()
-    now_iso = datetime.now(timezone.utc).isoformat()
-    active_tenants = await state.api.select("tenants", state.access_token, {"owner_id": f"eq.{owner['id']}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,created_at.desc"})
-    old_tenants = await state.api.select("tenants", state.access_token, {"owner_id": f"eq.{owner['id']}", "lifecycle_status": "eq.vacated", "retention_until": f"gt.{now_iso}", "order": "vacated_at.desc"})
-    members = await state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"})
-    payments = await state.api.select("payments", state.access_token, {"owner_id": f"eq.{owner['id']}", "order": "created_at.desc", "limit": "200"})
+    active_tenants = cache["active_tenants"]
+    old_tenants = cache["old_tenants"]
+    members = cache["members"]
+    payments = cache["payments"]
 
     mem_by_t: Dict[str, List[Dict[str, Any]]] = {}
     for m in members:
@@ -541,7 +636,8 @@ async def render_owner_screen(state: AppState) -> None:
 
     async def on_nav(e: ft.ControlEvent) -> None:
         state.owner_tab = int(e.control.selected_index)
-        await render_owner_screen(state)
+        await render_owner_screen(state, from_bg=True)
+        _sync_owner_bg(state)
 
     navbar = ft.NavigationBar(
         selected_index=state.owner_tab,
@@ -660,24 +756,35 @@ async def render_owner_screen(state: AppState) -> None:
         pend_c = [p for p in payments if p.get("approval_status") == "pending"]
 
         for x in pend_t:
-            async def rev_t(_e: ft.ControlEvent, tid: str = x["id"], dec: str = "approve") -> None:
-                await state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""})
-                await render_owner_screen(state)
-            controls.append(card([ft.Text(f"Tenant: {x['full_name']} ({x.get('room_number','-')})", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=x["id"]: state.page.run_task(rev_t, e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=x["id"]: state.page.run_task(rev_t, e, i, "reject"))])]))
+            def rev_t(_e: ft.ControlEvent, tid: str = x["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["active_tenants"]:
+                        if row["id"] == tid:
+                            row["approval_status"] = "approved" if dec == "approve" else "rejected"
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
+            controls.append(card([ft.Text(f"Tenant: {x['full_name']} ({x.get('room_number','-')})", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=x["id"]: rev_t(e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=x["id"]: rev_t(e, i, "reject"))])]))
 
         for m in pend_m:
             tname = t_map.get(m["tenant_id"], {}).get("full_name", "-")
-            async def rev_m(_e: ft.ControlEvent, mid: str = m["id"], dec: str = "approve") -> None:
-                await state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_note": ""})
-                await render_owner_screen(state)
-            controls.append(card([ft.Text(f"Co-Resident ({m['status']}): {m['full_name']} for {tname}", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=m["id"]: state.page.run_task(rev_m, e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=m["id"]: state.page.run_task(rev_m, e, i, "reject"))])]))
+            def rev_m(_e: ft.ControlEvent, mid: str = m["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["members"]:
+                        if row["id"] == mid:
+                            if dec == "approve" and row.get("status") == "pending_remove":
+                                row["is_active"] = False
+                            row["status"] = "approved" if dec == "approve" else "rejected"
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
+            controls.append(card([ft.Text(f"Co-Resident ({m['status']}): {m['full_name']} for {tname}", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=m["id"]: rev_m(e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=m["id"]: rev_m(e, i, "reject"))])]))
 
         for p in pend_c:
             tname = t_map.get(p["tenant_id"], {}).get("full_name", "-")
-            async def rev_p(_e: ft.ControlEvent, pid: str = p["id"], dec: str = "approve") -> None:
-                await state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""})
-                await render_owner_screen(state)
-            controls.append(card([ft.Text(f"Cash Payment: ₹{format_inr(p['amount_paid'])} by {tname} ({p['billing_month']})", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: state.page.run_task(rev_p, e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: state.page.run_task(rev_p, e, i, "reject"))])]))
+            def rev_p(_e: ft.ControlEvent, pid: str = p["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["payments"]:
+                        if row["id"] == pid:
+                            row["approval_status"] = "approved" if dec == "approve" else "rejected"
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
+            controls.append(card([ft.Text(f"Cash Payment: ₹{format_inr(p['amount_paid'])} by {tname} ({p['billing_month']})", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject"))])]))
 
         if not controls:
             controls.append(card([ft.Text("No pending approvals.", color=MUTED)]))

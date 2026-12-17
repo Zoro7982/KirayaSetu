@@ -1,17 +1,20 @@
-"""Admin Console screens for KirayaSetu Android app."""
+"""Admin Console screens with Non-Active Users lifecycle, optimistic UI, and background sync."""
 
+import asyncio
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 import flet as ft
 
 from i18n_app import id_type_label, t
 from ui_helpers import (
+    AMBER,
     BLUE,
     GREEN,
     MUTED,
     NAVY,
     RED,
     AppState,
+    badge,
     card,
     make_appbar,
     mount_screen,
@@ -26,16 +29,83 @@ from ui_helpers import (
 from validators import format_inr
 
 
-def _confirm_admin_delete(state: AppState, tid: str, label: str) -> None:
-    lang = state.lang
+async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
+    owners, tenants, members, payments = await asyncio.gather(
+        state.api.select("owners", state.access_token, {"order": "created_at.desc"}),
+        state.api.select("tenants", state.access_token, {"order": "created_at.desc"}),
+        state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
+        state.api.select("payments", state.access_token, {"order": "created_at.desc", "limit": "500"}),
+    )
+    return {"owners": owners, "tenants": tenants, "members": members, "payments": payments}
 
-    async def do_perm_delete() -> None:
+
+def _sync_admin_bg(state: AppState) -> None:
+    if state.extra.get("admin_syncing"):
+        return
+
+    async def _job() -> None:
+        state.extra["admin_syncing"] = True
         try:
-            await state.api.invoke("auth-pin", {"action": "admin_delete_tenant", "tenant_id": tid}, state.access_token)
-            show_snack(state, "Tenant and all data permanently deleted.")
-            await render_admin_screen(state)
+            fresh = await _fetch_admin_data(state)
+            prev = state.extra.get("admin_cache")
+            state.extra["admin_cache"] = fresh
+            if state.role == "admin" and state.access_token and fresh != prev:
+                await render_admin_screen(state, from_bg=True)
+        except Exception:
+            pass
+        finally:
+            state.extra["admin_syncing"] = False
+
+    state.page.run_task(_job)
+
+
+def _run_optimistic_admin(
+    state: AppState,
+    mutate_cache: Callable[[Dict[str, Any]], None],
+    remote_call: Callable[[], Any],
+    success_msg: str,
+) -> None:
+    cache = state.extra.get("admin_cache")
+    if cache:
+        mutate_cache(cache)
+    show_snack(state, success_msg)
+    state.page.run_task(render_admin_screen, state, True)
+
+    async def _bg() -> None:
+        try:
+            await remote_call()
+            fresh = await _fetch_admin_data(state)
+            state.extra["admin_cache"] = fresh
+            if state.role == "admin" and state.access_token:
+                await render_admin_screen(state, from_bg=True)
         except Exception as exc:
             show_api_error(state, exc)
+            try:
+                fresh = await _fetch_admin_data(state)
+                state.extra["admin_cache"] = fresh
+                if state.role == "admin" and state.access_token:
+                    await render_admin_screen(state, from_bg=True)
+            except Exception:
+                pass
+
+    state.page.run_task(_bg)
+
+
+def _confirm_admin_delete_tenant(state: AppState, tid: str, label: str) -> None:
+    lang = state.lang
+
+    def do_perm_delete() -> None:
+        def mutate(c: Dict[str, Any]) -> None:
+            c["tenants"] = [x for x in c["tenants"] if x["id"] != tid]
+            c["payments"] = [p for p in c["payments"] if p["tenant_id"] != tid]
+            c["members"] = [m for m in c["members"] if m["tenant_id"] != tid]
+
+        _run_optimistic_admin(
+            state,
+            mutate,
+            lambda: state.api.invoke("auth-pin", {"action": "admin_delete_tenant", "tenant_id": tid}, state.access_token),
+            "Tenant deleted! Syncing in background...",
+        )
 
     show_confirm(
         state,
@@ -43,6 +113,63 @@ def _confirm_admin_delete(state: AppState, tid: str, label: str) -> None:
         t("admin_delete_warning", lang),
         t("admin_delete_tenant", lang),
         do_perm_delete,
+        danger=True,
+    )
+
+
+def _confirm_deactivate_owner(state: AppState, oid: str, label: str) -> None:
+    lang = state.lang
+
+    def do_deactivate() -> None:
+        def mutate(c: Dict[str, Any]) -> None:
+            for ow in c["owners"]:
+                if ow["id"] == oid:
+                    ow["is_active"] = False
+            for tn in c["tenants"]:
+                if tn["owner_id"] == oid and tn.get("lifecycle_status") != "deleted":
+                    tn["pre_inactive_status"] = tn.get("lifecycle_status", "active")
+                    tn["lifecycle_status"] = "inactive"
+                    tn["is_active"] = False
+
+        _run_optimistic_admin(
+            state,
+            mutate,
+            lambda: state.api.invoke("auth-pin", {"action": "admin_deactivate_owner", "owner_id": oid}, state.access_token),
+            "Moved Owner & tenants to Non-Active! Syncing...",
+        )
+
+    show_confirm(
+        state,
+        f"{t('admin_remove_owner', lang)}: {label}",
+        t("admin_remove_owner_warn", lang),
+        t("admin_remove_owner", lang),
+        do_deactivate,
+        danger=True,
+    )
+
+
+def _confirm_perm_delete_owner(state: AppState, oid: str, label: str) -> None:
+    lang = state.lang
+
+    def do_perm_delete_owner() -> None:
+        def mutate(c: Dict[str, Any]) -> None:
+            c["owners"] = [o for o in c["owners"] if o["id"] != oid]
+            c["tenants"] = [t_row for t_row in c["tenants"] if t_row["owner_id"] != oid]
+            c["payments"] = [p for p in c["payments"] if p["owner_id"] != oid]
+
+        _run_optimistic_admin(
+            state,
+            mutate,
+            lambda: state.api.invoke("auth-pin", {"action": "admin_delete_owner_permanently", "owner_id": oid}, state.access_token),
+            "Owner & all linked data deleted! Syncing...",
+        )
+
+    show_confirm(
+        state,
+        f"{t('admin_perm_delete_owner', lang)}: {label}",
+        t("admin_perm_delete_owner_warn", lang),
+        t("admin_perm_delete_owner", lang),
+        do_perm_delete_owner,
         danger=True,
     )
 
@@ -63,7 +190,7 @@ def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, 
             content=t("admin_delete_tenant", state.lang),
             bgcolor=RED,
             color="#FFFFFF",
-            on_click=lambda _e, tid=item["id"], lbl=item["full_name"]: _confirm_admin_delete(state, tid, lbl),
+            on_click=lambda _e, tid=item["id"], lbl=item["full_name"]: _confirm_admin_delete_tenant(state, tid, lbl),
         )
     )
     return ft.ExpansionTile(
@@ -75,30 +202,40 @@ def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, 
     )
 
 
-async def render_admin_screen(state: AppState) -> None:
+async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
     lang = state.lang
-    try:
-        owners = await state.api.select("owners", state.access_token, {"order": "created_at.desc"})
-        tenants = await state.api.select("tenants", state.access_token, {"order": "created_at.desc"})
-        members = await state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"})
-        payments = await state.api.select("payments", state.access_token, {"order": "created_at.desc", "limit": "500"})
-    except Exception as exc:
-        show_api_error(state, exc)
-        return
+    cache = state.extra.get("admin_cache")
+    if cache is None:
+        mount_screen(state, make_appbar(state, "Admin Console"), ft.Column([ft.ProgressBar(), ft.Text("Loading...", color=MUTED)], spacing=10))
+        try:
+            cache = await _fetch_admin_data(state)
+            state.extra["admin_cache"] = cache
+        except Exception as exc:
+            show_api_error(state, exc)
+            return
+    elif not from_bg:
+        _sync_admin_bg(state)
+
+    raw_owners = cache["owners"]
+    raw_tenants = cache["tenants"]
+    raw_members = cache["members"]
+    raw_payments = cache["payments"]
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    owner_map = {o["id"]: o for o in owners}
-    for ow in owners:
-        ow["tenants"] = []
-        ow["payments"] = []
+    owner_map: Dict[str, Dict[str, Any]] = {}
+    for o in raw_owners:
+        copy_o = dict(o)
+        copy_o["tenants"] = []
+        copy_o["payments"] = []
+        owner_map[copy_o["id"]] = copy_o
 
     mem_by_t: Dict[str, List[Dict[str, Any]]] = {}
-    for m in members:
+    for m in raw_members:
         mem_by_t.setdefault(m["tenant_id"], []).append(m)
 
     deleted_tenants: List[Dict[str, Any]] = []
     t_map: Dict[str, Dict[str, Any]] = {}
-    for item in tenants:
+    for item in raw_tenants:
         t_map[item["id"]] = item
         if item.get("lifecycle_status") == "deleted":
             if str(item.get("restore_until") or "") > now_iso:
@@ -107,13 +244,18 @@ async def render_admin_screen(state: AppState) -> None:
         if item["owner_id"] in owner_map:
             owner_map[item["owner_id"]]["tenants"].append(item)
 
-    for p in payments:
+    for p in raw_payments:
         if p["owner_id"] in owner_map:
             owner_map[p["owner_id"]]["payments"].append(p)
 
+    all_owners = list(owner_map.values())
+    active_owners = [o for o in all_owners if o.get("is_active", True)]
+    non_active_owners = [o for o in all_owners if not o.get("is_active", True)]
+
     async def on_nav(e: ft.ControlEvent) -> None:
         state.admin_tab = int(e.control.selected_index)
-        await render_admin_screen(state)
+        await render_admin_screen(state, from_bg=True)
+        _sync_admin_bg(state)
 
     navbar = ft.NavigationBar(
         selected_index=state.admin_tab,
@@ -122,6 +264,7 @@ async def render_admin_screen(state: AppState) -> None:
             ft.NavigationBarDestination(icon=ft.Icons.DASHBOARD_OUTLINED, selected_icon=ft.Icons.DASHBOARD, label="All"),
             ft.NavigationBarDestination(icon=ft.Icons.PERSON_SEARCH_OUTLINED, selected_icon=ft.Icons.PERSON_SEARCH, label="By Owner"),
             ft.NavigationBarDestination(icon=ft.Icons.VERIFIED_USER_OUTLINED, selected_icon=ft.Icons.VERIFIED_USER, label="Approvals"),
+            ft.NavigationBarDestination(icon=ft.Icons.PERSON_OFF_OUTLINED, selected_icon=ft.Icons.PERSON_OFF, label=t("nav_non_active", lang)),
             ft.NavigationBarDestination(icon=ft.Icons.RESTORE_FROM_TRASH_OUTLINED, selected_icon=ft.Icons.RESTORE_FROM_TRASH, label="Deleted 2w"),
         ],
     )
@@ -129,13 +272,14 @@ async def render_admin_screen(state: AppState) -> None:
     controls: List[ft.Control] = []
 
     if state.admin_tab == 0:
-        search_f = text_field("Search Owner, Tenant, Co-Resident, Room, Phone...")
+        search_f = text_field("Search Owner, Tenant, Co-Resident, Room, Phone...", value=str(state.extra.get("admin_q", "")))
         results_col = ft.Column(spacing=10)
 
         def build_all(query_str: str = "") -> None:
             q = query_str.strip().lower()
+            state.extra["admin_q"] = query_str
             results_col.controls.clear()
-            for ow in owners:
+            for ow in active_owners:
                 ow_blob = f"{ow.get('full_name','')} {ow.get('owner_code','')} {ow.get('property_name','')} {ow.get('phone','')}".lower()
                 matched_tenants = []
                 for it in ow["tenants"]:
@@ -146,7 +290,15 @@ async def render_admin_screen(state: AppState) -> None:
                 if q and q not in ow_blob and not matched_tenants:
                     continue
                 ow_children: List[ft.Control] = [
-                    ft.Text(f"Phone: {ow.get('phone')} • Tenants: {len(ow['tenants'])} • Payments: {len(ow['payments'])}", size=12, color=MUTED),
+                    wrap_row(
+                        [
+                            ft.Text(f"Phone: {ow.get('phone')} • Tenants: {len(ow['tenants'])} • Payments: {len(ow['payments'])}", size=12, color=MUTED),
+                            ft.OutlinedButton(
+                                content=t("admin_remove_owner", lang),
+                                on_click=lambda _e, oid=ow["id"], lbl=f"{ow['full_name']} ({ow['owner_code']})": _confirm_deactivate_owner(state, oid, lbl),
+                            ),
+                        ]
+                    ),
                 ]
                 for it in (matched_tenants if q else ow["tenants"]):
                     ow_children.append(_tenant_tile(state, it, mem_by_t))
@@ -167,29 +319,46 @@ async def render_admin_screen(state: AppState) -> None:
                     )
                 )
             if not results_col.controls:
-                results_col.controls.append(card([ft.Text("No matches found.", color=MUTED)]))
+                results_col.controls.append(card([ft.Text("No active owners or matches found.", color=MUTED)]))
 
         search_f.on_change = lambda e: (build_all(e.control.value or ""), state.page.update())
-        build_all("")
+        build_all(str(state.extra.get("admin_q", "")))
         controls.extend([search_f, results_col])
 
     elif state.admin_tab == 1:
-        sel_id = str(state.extra.get("admin_sel_owner") or (owners[0]["id"] if owners else ""))
+        sel_id = str(state.extra.get("admin_sel_owner") or (active_owners[0]["id"] if active_owners else ""))
+        if active_owners and sel_id not in [o["id"] for o in active_owners]:
+            sel_id = active_owners[0]["id"]
         dd = ft.Dropdown(
             label="Select Registered Owner",
             value=sel_id if sel_id else None,
-            options=[ft.DropdownOption(key=o["id"], text=f"{o['full_name']} ({o['owner_code']} — {o['property_name']})") for o in owners],
+            options=[ft.DropdownOption(key=o["id"], text=f"{o['full_name']} ({o['owner_code']} — {o['property_name']})") for o in active_owners],
             expand=True,
         )
 
         async def on_sel(e: ft.ControlEvent) -> None:
             state.extra["admin_sel_owner"] = dd.value
-            await render_admin_screen(state)
+            await render_admin_screen(state, from_bg=True)
 
         dd.on_select = on_sel
         controls.append(card([dd]))
-        ow = owner_map.get(sel_id)
+        ow = owner_map.get(sel_id) if sel_id in [o["id"] for o in active_owners] else None
         if ow:
+            controls.append(
+                card(
+                    [
+                        wrap_row(
+                            [
+                                ft.Text(f"{ow['full_name']} ({ow['owner_code']})", weight=ft.FontWeight.BOLD, size=15),
+                                ft.OutlinedButton(
+                                    content=t("admin_remove_owner", lang),
+                                    on_click=lambda _e, oid=ow["id"], lbl=f"{ow['full_name']} ({ow['owner_code']})": _confirm_deactivate_owner(state, oid, lbl),
+                                ),
+                            ]
+                        )
+                    ]
+                )
+            )
             t_ctrls: List[ft.Control] = [ft.Text(f"Tenants under {ow['full_name']} ({len(ow['tenants'])})", weight=ft.FontWeight.BOLD)]
             for it in ow["tenants"]:
                 t_ctrls.append(_tenant_tile(state, it, mem_by_t))
@@ -201,12 +370,20 @@ async def render_admin_screen(state: AppState) -> None:
             controls.append(card(p_ctrls))
 
     elif state.admin_tab == 2:
-        pend = [o for o in owners if o.get("approval_status") == "pending"]
+        pend = [o for o in active_owners if o.get("approval_status") == "pending"]
         for ow in pend:
-            async def rev_ow(_e: ft.ControlEvent, oid: str = ow["id"], dec: str = "approve") -> None:
-                await state.api.rpc("admin_review_owner", state.access_token, {"p_owner_id": oid, "p_decision": dec, "p_note": ""})
-                show_snack(state, "Updated Owner status!")
-                await render_admin_screen(state)
+            def rev_ow(_e: ft.ControlEvent, oid: str = ow["id"], dec: str = "approve") -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for x in c["owners"]:
+                        if x["id"] == oid:
+                            x["approval_status"] = "approved" if dec == "approve" else "rejected"
+
+                _run_optimistic_admin(
+                    state,
+                    mutate,
+                    lambda: state.api.rpc("admin_review_owner", state.access_token, {"p_owner_id": oid, "p_decision": dec, "p_note": ""}),
+                    "Owner approved!" if dec == "approve" else "Owner rejected.",
+                )
 
             controls.append(
                 card(
@@ -216,8 +393,8 @@ async def render_admin_screen(state: AppState) -> None:
                         ft.Text(f"Phone: {ow.get('phone')}", size=13, color=MUTED),
                         wrap_row(
                             [
-                                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=ow["id"]: state.page.run_task(rev_ow, e, i, "approve")),
-                                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=ow["id"]: state.page.run_task(rev_ow, e, i, "reject")),
+                                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=ow["id"]: rev_ow(e, i, "approve")),
+                                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=ow["id"]: rev_ow(e, i, "reject")),
                             ]
                         ),
                     ]
@@ -226,18 +403,68 @@ async def render_admin_screen(state: AppState) -> None:
         if not pend:
             controls.append(card([ft.Text("No pending owner registrations.", color=MUTED)]))
 
+    elif state.admin_tab == 3:
+        controls.append(card([ft.Text("Non-Active Owners & linked tenants. Restore or permanently delete all linked data.", size=13, color=MUTED)]))
+        for ow in non_active_owners:
+            def restore_ow(_e: ft.ControlEvent, oid: str = ow["id"]) -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for x in c["owners"]:
+                        if x["id"] == oid:
+                            x["is_active"] = True
+                    for tn in c["tenants"]:
+                        if tn["owner_id"] == oid and tn.get("lifecycle_status") == "inactive":
+                            tn["lifecycle_status"] = tn.get("pre_inactive_status") or "active"
+                            tn["is_active"] = tn["lifecycle_status"] == "active"
+
+                _run_optimistic_admin(
+                    state,
+                    mutate,
+                    lambda: state.api.invoke("auth-pin", {"action": "admin_restore_owner", "owner_id": oid}, state.access_token),
+                    "Restoring Owner & tenants in background...",
+                )
+
+            tn_lines = [ft.Text(f"• {tn['full_name']} ({tn.get('tenant_code','')}) — ₹{format_inr(tn.get('monthly_rent'))}", size=12, color=MUTED) for tn in ow["tenants"][:10]]
+            controls.append(
+                card(
+                    [
+                        wrap_row([ft.Text(f"{ow['full_name']} ({ow['owner_code']})", weight=ft.FontWeight.BOLD, size=16), badge("Non-Active", "#FCE8E6", RED)]),
+                        ft.Text(f"{ow['property_name']} • Tenants: {len(ow['tenants'])} • Payments: {len(ow['payments'])}", size=12, color=MUTED),
+                        *tn_lines,
+                        wrap_row(
+                            [
+                                ft.FilledButton(content=t("admin_restore_owner", lang), bgcolor=GREEN, color="#FFFFFF", on_click=restore_ow),
+                                ft.FilledButton(
+                                    content=t("admin_perm_delete_owner", lang),
+                                    bgcolor=RED,
+                                    color="#FFFFFF",
+                                    on_click=lambda _e, oid=ow["id"], lbl=f"{ow['full_name']} ({len(ow['tenants'])} tenants)": _confirm_perm_delete_owner(state, oid, lbl),
+                                ),
+                            ]
+                        ),
+                    ]
+                )
+            )
+        if not non_active_owners:
+            controls.append(card([ft.Text("No non-active owners or linked users right now.", color=MUTED)]))
+
     else:
         controls.append(card([ft.Text("Tenants deleted by Owner remain recoverable here for 2 weeks.", size=13, color=MUTED)]))
         for dt in deleted_tenants:
             ow = owner_map.get(dt["owner_id"], {})
 
-            async def restore_t(_e: ft.ControlEvent, tid: str = dt["id"]) -> None:
-                try:
-                    await state.api.rpc("admin_restore_tenant", state.access_token, {"p_tenant_id": tid})
-                    show_snack(state, "Tenant restored to Owner records!")
-                    await render_admin_screen(state)
-                except Exception as exc:
-                    show_api_error(state, exc)
+            def restore_t(_e: ft.ControlEvent, tid: str = dt["id"]) -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for tn in c["tenants"]:
+                        if tn["id"] == tid:
+                            tn["lifecycle_status"] = tn.get("pre_delete_status") or "active"
+                            tn["is_active"] = tn["lifecycle_status"] == "active"
+
+                _run_optimistic_admin(
+                    state,
+                    mutate,
+                    lambda: state.api.rpc("admin_restore_tenant", state.access_token, {"p_tenant_id": tid}),
+                    "Restoring tenant in background...",
+                )
 
             controls.append(
                 card(
@@ -252,7 +479,7 @@ async def render_admin_screen(state: AppState) -> None:
                                     content=t("admin_delete_tenant", lang),
                                     bgcolor=RED,
                                     color="#FFFFFF",
-                                    on_click=lambda _e, tid=dt["id"], lbl=dt["full_name"]: _confirm_admin_delete(state, tid, lbl),
+                                    on_click=lambda _e, tid=dt["id"], lbl=dt["full_name"]: _confirm_admin_delete_tenant(state, tid, lbl),
                                 ),
                             ]
                         ),

@@ -1,7 +1,8 @@
 """Tenant screens for KirayaSetu Android app."""
 
+import asyncio
 from datetime import date
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 import uuid
 import flet as ft
 
@@ -302,30 +303,104 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
     mount_screen(state, appbar, ft.ListView(expand=True, spacing=12, controls=[_owner_approval_card(owner, "pending", lang, state), form_card]))
 
 
-async def render_tenant_screen(state: AppState) -> None:
-    lang = state.lang
-    try:
-        tenant, owner = await _load_tenant_context(state)
-    except Exception as exc:
-        show_api_error(state, exc)
+async def _fetch_tenant_data(state: AppState) -> Dict[str, Any]:
+    tenant, owner = await _load_tenant_context(state)
+    if not tenant:
+        return {"tenant": None, "owner": owner, "members": [], "payments": [], "notifs": []}
+    tid = tenant["id"]
+    members, payments, notifs = await asyncio.gather(
+        state.api.select("household_members", state.access_token, {"tenant_id": f"eq.{tid}", "is_active": "eq.true", "order": "created_at.asc"}),
+        state.api.select("payments", state.access_token, {"tenant_id": f"eq.{tid}", "order": "billing_month.desc,created_at.desc", "limit": "36"}),
+        state.api.select("notifications", state.access_token, {"tenant_id": f"eq.{tid}", "order": "created_at.desc", "limit": "30"}),
+    )
+    return {"tenant": tenant, "owner": owner, "members": members, "payments": payments, "notifs": notifs}
+
+
+def _sync_tenant_bg(state: AppState) -> None:
+    if state.extra.get("tenant_syncing"):
         return
 
+    async def _job() -> None:
+        state.extra["tenant_syncing"] = True
+        try:
+            fresh = await _fetch_tenant_data(state)
+            prev = state.extra.get("tenant_cache")
+            state.extra["tenant_cache"] = fresh
+            if state.role == "tenant" and state.access_token and fresh != prev:
+                await render_tenant_screen(state, from_bg=True)
+        except Exception:
+            pass
+        finally:
+            state.extra["tenant_syncing"] = False
+
+    state.page.run_task(_job)
+
+
+def _run_optimistic_tenant(
+    state: AppState,
+    mutate_cache: Callable[[Dict[str, Any]], None],
+    remote_call: Callable[[], Any],
+    success_msg: str,
+) -> None:
+    cache = state.extra.get("tenant_cache")
+    if cache:
+        mutate_cache(cache)
+    show_snack(state, success_msg)
+    state.page.run_task(render_tenant_screen, state, True)
+
+    async def _bg() -> None:
+        try:
+            await remote_call()
+            fresh = await _fetch_tenant_data(state)
+            state.extra["tenant_cache"] = fresh
+            if state.role == "tenant" and state.access_token:
+                await render_tenant_screen(state, from_bg=True)
+        except Exception as exc:
+            show_api_error(state, exc)
+            try:
+                fresh = await _fetch_tenant_data(state)
+                state.extra["tenant_cache"] = fresh
+                if state.role == "tenant" and state.access_token:
+                    await render_tenant_screen(state, from_bg=True)
+            except Exception:
+                pass
+
+    state.page.run_task(_bg)
+
+
+async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
+    lang = state.lang
+    cache = state.extra.get("tenant_cache")
+    if cache is None:
+        mount_screen(state, make_appbar(state, t("app_name", lang)), ft.Column([ft.ProgressBar(), ft.Text("Loading...", color=MUTED)], spacing=10))
+        try:
+            cache = await _fetch_tenant_data(state)
+            state.extra["tenant_cache"] = cache
+        except Exception as exc:
+            show_api_error(state, exc)
+            return
+    elif not from_bg:
+        _sync_tenant_bg(state)
+
+    tenant = cache.get("tenant")
+    owner = cache.get("owner")
     if not tenant:
         await _render_onboarding(state, owner)
         return
 
     tid = tenant["id"]
     month = current_billing_month()
-    members = await state.api.select("household_members", state.access_token, {"tenant_id": f"eq.{tid}", "is_active": "eq.true", "order": "created_at.asc"})
-    payments = await state.api.select("payments", state.access_token, {"tenant_id": f"eq.{tid}", "order": "billing_month.desc,created_at.desc", "limit": "36"})
-    notifs = await state.api.select("notifications", state.access_token, {"tenant_id": f"eq.{tid}", "order": "created_at.desc", "limit": "30"})
+    members = cache["members"]
+    payments = cache["payments"]
+    notifs = cache["notifs"]
 
     paid_this_month = sum(float(p.get("amount_paid") or 0) for p in payments if p.get("billing_month") == month and p.get("approval_status") == "approved")
     pending_cash = sum(float(p.get("amount_paid") or 0) for p in payments if p.get("billing_month") == month and p.get("approval_status") == "pending")
 
     async def on_nav(e: ft.ControlEvent) -> None:
         state.tenant_tab = int(e.control.selected_index)
-        await render_tenant_screen(state)
+        await render_tenant_screen(state, from_bg=True)
+        _sync_tenant_bg(state)
 
     navbar = ft.NavigationBar(
         selected_index=state.tenant_tab,
@@ -371,26 +446,44 @@ async def render_tenant_screen(state: AppState) -> None:
             if tenant.get("vacate_reason"):
                 vac_items.append(ft.Text(f"Reason: {tenant['vacate_reason']}", size=13))
 
-            async def cancel_vac(e: ft.ControlEvent) -> None:
-                try:
-                    await state.api.rpc("cancel_vacate_notice", state.access_token, {"p_tenant_id": tid})
-                    show_snack(state, "Vacate notice cancelled.")
-                    await render_tenant_screen(state)
-                except Exception as exc:
-                    show_api_error(state, exc)
+            def cancel_vac(e: ft.ControlEvent) -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    if c.get("tenant"):
+                        c["tenant"]["vacate_date"] = None
+                        c["tenant"]["vacate_reason"] = ""
+                        c["tenant"]["vacate_requested_by"] = None
+
+                _run_optimistic_tenant(
+                    state,
+                    mutate,
+                    lambda: state.api.rpc("cancel_vacate_notice", state.access_token, {"p_tenant_id": tid}),
+                    "Vacate notice cancelled! Syncing...",
+                )
 
             vac_items.append(ft.OutlinedButton(content=t("cancel_vacate", lang), on_click=cancel_vac))
         else:
             vd_f = text_field(t("vacate_date", lang), value=date.today().isoformat(), hint="YYYY-MM-DD")
             vr_f = text_field(t("vacate_reason", lang))
 
-            async def set_vac(e: ft.ControlEvent) -> None:
-                try:
-                    await state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tid, "p_vacate_date": (vd_f.value or "").strip(), "p_reason": (vr_f.value or "").strip()})
-                    show_snack(state, "Vacate notice sent to Owner!")
-                    await render_tenant_screen(state)
-                except Exception as exc:
-                    show_api_error(state, exc)
+            def set_vac(e: ft.ControlEvent) -> None:
+                d_val = (vd_f.value or "").strip()
+                r_val = (vr_f.value or "").strip()
+                if not d_val:
+                    show_snack(state, "Enter vacate date.", is_error=True)
+                    return
+
+                def mutate(c: Dict[str, Any]) -> None:
+                    if c.get("tenant"):
+                        c["tenant"]["vacate_date"] = d_val
+                        c["tenant"]["vacate_reason"] = r_val
+                        c["tenant"]["vacate_requested_by"] = "tenant"
+
+                _run_optimistic_tenant(
+                    state,
+                    mutate,
+                    lambda: state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tid, "p_vacate_date": d_val, "p_reason": r_val}),
+                    "Vacate notice sent! Syncing...",
+                )
 
             vac_items.extend([vd_f, vr_f, ft.FilledButton(content=t("set_vacate", lang), bgcolor=RED, color="#FFFFFF", on_click=set_vac)])
         controls.append(card(vac_items))
@@ -459,13 +552,18 @@ async def render_tenant_screen(state: AppState) -> None:
         )
 
         for m in members:
-            async def req_remove(_e: ft.ControlEvent, mid: str = m["id"]) -> None:
-                try:
-                    await state.api.update("household_members", state.access_token, {"id": f"eq.{mid}"}, {"status": "pending_remove", "requested_by": state.user_id})
-                    show_snack(state, "Removal request sent to Owner.")
-                    await render_tenant_screen(state)
-                except Exception as exc:
-                    show_api_error(state, exc)
+            def req_remove(_e: ft.ControlEvent, mid: str = m["id"]) -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["members"]:
+                        if row["id"] == mid:
+                            row["status"] = "pending_remove"
+
+                _run_optimistic_tenant(
+                    state,
+                    mutate,
+                    lambda: state.api.update("household_members", state.access_token, {"id": f"eq.{mid}"}, {"status": "pending_remove", "requested_by": state.user_id}),
+                    "Removal request sent! Syncing...",
+                )
 
             btns: List[ft.Control] = []
             if m.get("id_doc_path"):
@@ -618,9 +716,18 @@ async def render_tenant_screen(state: AppState) -> None:
         if not notifs:
             controls.append(card([ft.Text("No alerts yet.", color=MUTED)]))
         for n in notifs:
-            async def mark_read(_e: ft.ControlEvent, nid: str = n["id"]) -> None:
-                await state.api.update("notifications", state.access_token, {"id": f"eq.{nid}"}, {"is_read": True})
-                await render_tenant_screen(state)
+            def mark_read(_e: ft.ControlEvent, nid: str = n["id"]) -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    for row in c["notifs"]:
+                        if row["id"] == nid:
+                            row["is_read"] = True
+
+                _run_optimistic_tenant(
+                    state,
+                    mutate,
+                    lambda: state.api.update("notifications", state.access_token, {"id": f"eq.{nid}"}, {"is_read": True}),
+                    "Marked read!",
+                )
 
             controls.append(
                 card(

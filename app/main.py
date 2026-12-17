@@ -482,7 +482,7 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
 
-    if tab not in ("all", "by_owner", "approvals", "deleted"):
+    if tab not in ("all", "by_owner", "approvals", "non_active", "deleted"):
         tab = "all"
 
     owners, tenants, members, payments = await asyncio.gather(
@@ -565,14 +565,17 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
             ]
         ).lower()
 
-    pending_owners = [o for o in owners if o.get("approval_status") == "pending"]
-    rejected_owners = [o for o in owners if o.get("approval_status") == "rejected"]
-    selected_owner = owner_map.get(owner_id) if owner_id else (owners[0] if owners else None)
+    active_owners = [o for o in owners if o.get("is_active", True)]
+    non_active_owners = [o for o in owners if not o.get("is_active", True)]
+    pending_owners = [o for o in active_owners if o.get("approval_status") == "pending"]
+    rejected_owners = [o for o in active_owners if o.get("approval_status") == "rejected"]
+    selected_owner = owner_map.get(owner_id) if owner_id else (active_owners[0] if active_owners else None)
 
     nav_map = {
         "all": "admin_all",
         "by_owner": "admin_by_owner",
         "approvals": "admin_approvals",
+        "non_active": "admin_non_active",
         "deleted": "admin_deleted",
     }
 
@@ -586,12 +589,13 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
             "active_nav": nav_map[tab],
             "nav_badge": len(pending_owners),
             "tab": tab,
-            "owners": owners,
+            "owners": active_owners,
+            "non_active_owners": non_active_owners,
             "pending_owners": pending_owners,
             "rejected_owners": rejected_owners,
             "deleted_tenants": deleted_tenants,
             "selected_owner": selected_owner,
-            "tenants": active_or_vacated_tenants,
+            "tenants": [t for t in active_or_vacated_tenants if owner_map.get(t["owner_id"], {}).get("is_active", True)],
             "payments": payments,
             "total_approved_payments": total_approved_payments,
         },
@@ -635,6 +639,76 @@ async def admin_delete_tenant(request: Request, tenant_id: str, redirect_to: str
         "success",
         "Tenant and all associated data, uploaded documents, and login account permanently deleted.",
         "किरायेदार और उनसे जुड़ा सारा डेटा, अपलोड दस्तावेज़ व लॉग इन खाता हमेशा के लिए डिलीट कर दिया गया।",
+        user,
+    )
+
+
+@app.post("/admin/owners/{owner_id}/deactivate")
+async def admin_deactivate_owner(request: Request, owner_id: str, redirect_to: str = Form("/admin")):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    target = redirect_to if redirect_to.startswith("/admin") else "/admin"
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "admin_deactivate_owner", "owner_id": owner_id},
+            user.access_token,
+        )
+        _LOGIN_OWNERS_CACHE["ts"] = 0.0
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(
+        "/admin?tab=non_active",
+        "success",
+        "Owner and all linked tenants moved to Non-Active Users.",
+        "मालिक व उनसे जुड़े सभी किरायेदार निष्क्रिय सूची में भेज दिए गए।",
+        user,
+    )
+
+
+@app.post("/admin/owners/{owner_id}/restore")
+async def admin_restore_owner(request: Request, owner_id: str):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "admin_restore_owner", "owner_id": owner_id},
+            user.access_token,
+        )
+        _LOGIN_OWNERS_CACHE["ts"] = 0.0
+    except SupabaseError as exc:
+        return redirect_with_flash("/admin?tab=non_active", "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(
+        "/admin?tab=non_active",
+        "success",
+        "Owner and all linked tenants restored to active status!",
+        "मालिक व उनसे जुड़े सभी किरायेदार वापस सक्रिय कर दिए गए!",
+        user,
+    )
+
+
+@app.post("/admin/owners/{owner_id}/delete")
+async def admin_delete_owner_permanently(request: Request, owner_id: str):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "admin_delete_owner_permanently", "owner_id": owner_id},
+            user.access_token,
+        )
+        _LOGIN_OWNERS_CACHE["ts"] = 0.0
+    except SupabaseError as exc:
+        return redirect_with_flash("/admin?tab=non_active", "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(
+        "/admin?tab=non_active",
+        "success",
+        "Owner and ALL linked tenants, payments, uploaded documents, and login accounts permanently deleted.",
+        "मालिक व उनसे जुड़े सभी किरायेदार, भुगतान, अपलोड दस्तावेज़ और लॉग इन खाते हमेशा के लिए डिलीट कर दिए गए।",
         user,
     )
 

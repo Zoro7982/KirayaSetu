@@ -244,6 +244,7 @@ async def clear_session(state: AppState) -> None:
     state.owner_tab = 0
     state.tenant_tab = 0
     state.admin_tab = 0
+    state.extra.clear()
     await state.prefs.remove("ks_refresh_token")
     await state.prefs.remove("ks_role")
 

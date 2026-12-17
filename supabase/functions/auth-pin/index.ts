@@ -79,6 +79,7 @@ Deno.serve(async (req: Request) => {
         .from("owners")
         .select("id, owner_code, full_name, property_name")
         .eq("approval_status", "approved")
+        .eq("is_active", true)
         .order("created_at", { ascending: true });
       if (error) return json({ error: error.message }, 500);
       return json({
@@ -237,6 +238,7 @@ Deno.serve(async (req: Request) => {
           .select("id, owner_code")
           .eq("owner_code", ownerCode)
           .eq("approval_status", "approved")
+          .eq("is_active", true)
           .maybeSingle();
         targetOwner = data;
       } else {
@@ -244,6 +246,7 @@ Deno.serve(async (req: Request) => {
           .from("owners")
           .select("id, owner_code")
           .eq("approval_status", "approved")
+          .eq("is_active", true)
           .order("created_at", { ascending: true })
           .limit(2);
         if (data && data.length === 1) {
@@ -355,6 +358,29 @@ Deno.serve(async (req: Request) => {
       }
 
       const role = String(data.user.app_metadata?.role ?? "tenant");
+      if (role === "owner") {
+        const { data: ow } = await admin.from("owners").select("is_active").eq("id", data.user.id).maybeSingle();
+        if (ow && ow.is_active === false) {
+          return json(
+            {
+              error: "Account is currently inactive. Contact Admin.",
+              error_hi: "आपका खाता निष्क्रिय कर दिया गया है। एडमिन से संपर्क करें।",
+            },
+            403
+          );
+        }
+      } else if (role === "tenant") {
+        const { data: tn } = await admin.from("tenants").select("lifecycle_status").eq("auth_user_id", data.user.id).maybeSingle();
+        if (tn && tn.lifecycle_status !== "active") {
+          return json(
+            {
+              error: "Account is no longer active. Contact Owner or Admin.",
+              error_hi: "आपका खाता अब सक्रिय नहीं है। मकान मालिक या एडमिन से संपर्क करें।",
+            },
+            403
+          );
+        }
+      }
       return json({ session: data.session, role });
     }
 
@@ -664,6 +690,190 @@ Deno.serve(async (req: Request) => {
         .not("id", "is", null);
 
       return json({ ok: true, removed_files: allPaths.length });
+    }
+
+    if (action === "admin_deactivate_owner") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "admin") {
+        return json({ error: "Only admin can deactivate owner" }, 403);
+      }
+
+      const ownerId = String(body.owner_id ?? "").trim();
+      if (!ownerId) return json({ error: "owner_id is required" }, 400);
+
+      const { data: owner, error: oErr } = await admin
+        .from("owners")
+        .select("id, is_active")
+        .eq("id", ownerId)
+        .maybeSingle();
+      if (oErr || !owner) return json({ error: "Owner not found" }, 404);
+
+      const nowIso = new Date().toISOString();
+      const { error: owUpdErr } = await admin
+        .from("owners")
+        .update({ is_active: false, deactivated_at: nowIso, deactivated_by: userRes.user.id })
+        .eq("id", ownerId);
+      if (owUpdErr) return json({ error: owUpdErr.message }, 400);
+
+      const { data: linkedTenants } = await admin
+        .from("tenants")
+        .select("id, auth_user_id, lifecycle_status")
+        .eq("owner_id", ownerId)
+        .neq("lifecycle_status", "deleted");
+
+      await Promise.all([
+        admin
+          .from("tenants")
+          .update({ pre_inactive_status: "active", lifecycle_status: "inactive", is_active: false })
+          .eq("owner_id", ownerId)
+          .eq("lifecycle_status", "active"),
+        admin
+          .from("tenants")
+          .update({ pre_inactive_status: "vacated", lifecycle_status: "inactive", is_active: false })
+          .eq("owner_id", ownerId)
+          .eq("lifecycle_status", "vacated"),
+      ]);
+
+      const banIds: string[] = [ownerId];
+      for (const t of linkedTenants ?? []) {
+        if (t.auth_user_id) banIds.push(t.auth_user_id);
+      }
+      await Promise.all(
+        banIds.map((uid) =>
+          admin.auth.admin.updateUserById(uid, { ban_duration: "876000h" }).catch(() => null),
+        ),
+      );
+
+      return json({ ok: true, deactivated_tenants: (linkedTenants ?? []).length });
+    }
+
+    if (action === "admin_restore_owner") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "admin") {
+        return json({ error: "Only admin can restore owner" }, 403);
+      }
+
+      const ownerId = String(body.owner_id ?? "").trim();
+      if (!ownerId) return json({ error: "owner_id is required" }, 400);
+
+      const { error: owUpdErr } = await admin
+        .from("owners")
+        .update({ is_active: true, deactivated_at: null, deactivated_by: null })
+        .eq("id", ownerId);
+      if (owUpdErr) return json({ error: owUpdErr.message }, 400);
+
+      const { data: inactiveTenants } = await admin
+        .from("tenants")
+        .select("id, auth_user_id, pre_inactive_status")
+        .eq("owner_id", ownerId)
+        .eq("lifecycle_status", "inactive");
+
+      await Promise.all([
+        admin
+          .from("tenants")
+          .update({ lifecycle_status: "active", is_active: true, pre_inactive_status: null })
+          .eq("owner_id", ownerId)
+          .eq("lifecycle_status", "inactive")
+          .neq("pre_inactive_status", "vacated"),
+        admin
+          .from("tenants")
+          .update({ lifecycle_status: "vacated", is_active: false, pre_inactive_status: null })
+          .eq("owner_id", ownerId)
+          .eq("lifecycle_status", "inactive")
+          .eq("pre_inactive_status", "vacated"),
+      ]);
+
+      const unbanIds: string[] = [ownerId];
+      for (const t of inactiveTenants ?? []) {
+        if (t.auth_user_id) unbanIds.push(t.auth_user_id);
+      }
+      await Promise.all(
+        unbanIds.map((uid) =>
+          admin.auth.admin.updateUserById(uid, { ban_duration: "none" }).catch(() => null),
+        ),
+      );
+
+      return json({ ok: true, restored_tenants: (inactiveTenants ?? []).length });
+    }
+
+    if (action === "admin_delete_owner_permanently") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "admin") {
+        return json({ error: "Only admin can permanently delete owner" }, 403);
+      }
+
+      const ownerId = String(body.owner_id ?? "").trim();
+      if (!ownerId) return json({ error: "owner_id is required" }, 400);
+
+      const { data: owner, error: oErr } = await admin
+        .from("owners")
+        .select("id")
+        .eq("id", ownerId)
+        .maybeSingle();
+      if (oErr || !owner) return json({ error: "Owner not found" }, 404);
+
+      const { data: linkedTenants } = await admin
+        .from("tenants")
+        .select("id, auth_user_id, aadhaar_doc_path, secondary_id_doc_path")
+        .eq("owner_id", ownerId);
+
+      const tenantIds = (linkedTenants ?? []).map((t) => t.id);
+      const pathSet = new Set<string>();
+      const authIds: string[] = [ownerId];
+
+      for (const t of linkedTenants ?? []) {
+        if (t.auth_user_id) authIds.push(t.auth_user_id);
+        if (t.aadhaar_doc_path) pathSet.add(t.aadhaar_doc_path);
+        if (t.secondary_id_doc_path) pathSet.add(t.secondary_id_doc_path);
+      }
+
+      if (tenantIds.length > 0) {
+        const [{ data: memRows }, { data: payRows }, ...listedChunks] = await Promise.all([
+          admin.from("household_members").select("id_doc_path").in("tenant_id", tenantIds),
+          admin.from("payments").select("screenshot_path").in("tenant_id", tenantIds),
+          ...tenantIds.map((tid) => listBucketFiles(admin, "tenant-docs", tid)),
+        ]);
+        for (const m of memRows ?? []) if (m.id_doc_path) pathSet.add(m.id_doc_path);
+        for (const p of payRows ?? []) if (p.screenshot_path) pathSet.add(p.screenshot_path);
+        for (const chunk of listedChunks) {
+          for (const path of chunk) pathSet.add(path);
+        }
+      }
+
+      const allPaths = Array.from(pathSet);
+      for (let i = 0; i < allPaths.length; i += 100) {
+        await admin.storage.from("tenant-docs").remove(allPaths.slice(i, i + 100));
+      }
+
+      // Delete tenants (cascades household_members, rent_history, payments, notifications), then stray owner records, then owner
+      if (tenantIds.length > 0) {
+        const { error: delTenantsErr } = await admin.from("tenants").delete().eq("owner_id", ownerId);
+        if (delTenantsErr) return json({ error: delTenantsErr.message }, 400);
+      }
+      await admin.from("payments").delete().eq("owner_id", ownerId);
+      await admin.from("rent_history").delete().eq("owner_id", ownerId);
+
+      const { error: delOwnerErr } = await admin.from("owners").delete().eq("id", ownerId);
+      if (delOwnerErr) return json({ error: delOwnerErr.message }, 400);
+
+      await Promise.all(authIds.map((uid) => admin.auth.admin.deleteUser(uid).catch(() => null)));
+
+      return json({ ok: true, deleted_tenants: tenantIds.length, deleted_files: allPaths.length });
     }
 
     return json({ error: `Unknown action: ${action}` }, 400);

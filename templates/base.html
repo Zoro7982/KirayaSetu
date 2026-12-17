@@ -58,6 +58,7 @@
         {{ t('nav_approvals') }}
         {% if nav_badge and nav_badge > 0 %}<span class="nav-badge">{{ nav_badge }}</span>{% endif %}
       </a>
+      <a href="/admin?tab=non_active" class="nav-tab {{ 'active' if active_nav == 'admin_non_active' else '' }}">{{ t('nav_admin_non_active') }}</a>
       <a href="/admin?tab=deleted" class="nav-tab {{ 'active' if active_nav == 'admin_deleted' else '' }}">{{ t('nav_admin_deleted') }}</a>
     </nav>
     {% endif %}
@@ -95,6 +96,7 @@
     <a href="/admin?tab=approvals" class="{{ 'active' if active_nav == 'admin_approvals' else '' }}">
       {{ t('nav_approvals') }}{% if nav_badge and nav_badge > 0 %}<span class="bottom-dot">{{ nav_badge }}</span>{% endif %}
     </a>
+    <a href="/admin?tab=non_active" class="{{ 'active' if active_nav == 'admin_non_active' else '' }}">{{ t('nav_admin_non_active') }}</a>
     <a href="/admin?tab=deleted" class="{{ 'active' if active_nav == 'admin_deleted' else '' }}">{{ t('nav_admin_deleted') }}</a>
   </nav>
   {% endif %}

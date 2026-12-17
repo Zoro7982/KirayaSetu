@@ -63,6 +63,12 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "restore_tenant": {"en": "Restore to Owner (2w Backup)", "hi": "वापस बहाल करें (2 सप्ताह बैकअप)"},
     "admin_delete_tenant": {"en": "Delete Permanently", "hi": "हमेशा के लिए हटाएँ"},
     "admin_delete_warning": {"en": "WARNING: This will permanently delete this tenant and ALL their data (profile, co-residents, payments, uploaded files, and login account). This cannot be undone!", "hi": "चेतावनी: इससे यह किरायेदार और उनका सारा डेटा (प्रोफ़ाइल, सदस्य, भुगतान, अपलोड फ़ाइलें व लॉग इन खाता) हमेशा के लिए डिलीट हो जाएगा। इसे वापस नहीं लाया जा सकता!"},
+    "nav_non_active": {"en": "Non-Active", "hi": "निष्क्रिय"},
+    "admin_remove_owner": {"en": "Remove Owner (Non-Active)", "hi": "मालिक हटाएँ (निष्क्रिय करें)"},
+    "admin_remove_owner_warn": {"en": "WARNING: Moving this Owner to Non-Active Users will disable and move all linked tenants and data to Non-Active.", "hi": "चेतावनी: इस मालिक को निष्क्रिय करने से इनसे जुड़े सभी किरायेदार व खाते भी निष्क्रिय सूची में चले जाएंगे।"},
+    "admin_restore_owner": {"en": "Restore Owner", "hi": "मालिक वापस लाएँ"},
+    "admin_perm_delete_owner": {"en": "Delete Owner & All Data", "hi": "मालिक व सारा डेटा हटाएँ"},
+    "admin_perm_delete_owner_warn": {"en": "CRITICAL WARNING: Permanently deletes this Owner AND ALL linked tenants, co-residents, payments, uploaded files, and login accounts. Cannot be undone!", "hi": "गंभीर चेतावनी: यह मालिक और इनसे जुड़े सभी किरायेदार, सदस्य, भुगतान, अपलोड फ़ाइलें व लॉग इन खाते हमेशा के लिए डिलीट कर देगा!"},
     "approve": {"en": "Approve", "hi": "मंज़ूर"},
     "reject": {"en": "Reject", "hi": "अस्वीकार"},
 }

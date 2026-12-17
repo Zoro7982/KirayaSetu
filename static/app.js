@@ -388,4 +388,46 @@
       form.submit();
     });
   });
+
+  // 6. Optimistic UI updates with background sync on Admin / action forms
+  function showBgToast(text, isError) {
+    var toast = document.getElementById("ks-bg-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "ks-bg-toast";
+      toast.style.cssText = "position:fixed;bottom:76px;right:16px;z-index:1200;padding:10px 14px;border-radius:10px;font-weight:700;font-size:13px;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,0.2);transition:opacity 0.2s;";
+      document.body.appendChild(toast);
+    }
+    toast.textContent = text;
+    toast.style.background = isError ? "#c5221f" : "#0b2545";
+    toast.style.opacity = "1";
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { toast.style.opacity = "0"; }, 2800);
+  }
+
+  document.querySelectorAll("form[data-optimistic-remove]").forEach(function (form) {
+    form.addEventListener("submit", function (e) {
+      var targetId = form.getAttribute("data-optimistic-remove");
+      var modal = document.getElementById("admin-delete-modal");
+      if (modal) modal.style.display = "none";
+      if (!targetId) return;
+      e.preventDefault();
+      var targets = Array.from(document.querySelectorAll('[data-optimistic-id="' + targetId + '"]'));
+      targets.forEach(function (el) { el.style.display = "none"; });
+      var lang = document.documentElement.lang === "hi" ? "hi" : "en";
+      showBgToast(lang === "hi" ? "बदलाव सेव हो रहा है..." : "Updated! Syncing in background...", false);
+
+      fetch(form.action, {
+        method: "POST",
+        body: new FormData(form),
+        credentials: "same-origin",
+      }).then(function (res) {
+        if (!res.ok) throw new Error("Sync failed");
+        showBgToast(lang === "hi" ? "सर्वर से सिंक पूरा हुआ!" : "Synced!", false);
+      }).catch(function () {
+        targets.forEach(function (el) { el.style.display = ""; });
+        showBgToast(lang === "hi" ? "सिंक विफल रहा। कृपया पुनः प्रयास करें।" : "Sync failed. Please retry.", true);
+      });
+    });
+  });
 })();
