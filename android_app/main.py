@@ -82,19 +82,28 @@ async def main(page: ft.Page) -> None:
 
         mode = auth_route["mode"]
         if mode == "register_tenant":
-            await render_register_tenant_screen(state, lambda: set_auth_mode("login"))
+            await render_register_tenant_screen(state, go_login)
         elif mode == "register_owner":
-            await render_register_owner_screen(state, lambda: set_auth_mode("login"))
+            await render_register_owner_screen(state, go_login)
         else:
             await render_login_screen(
                 state,
-                lambda: set_auth_mode("register_tenant"),
-                lambda: set_auth_mode("register_owner"),
+                go_register_tenant,
+                go_register_owner,
             )
 
     async def set_auth_mode(mode: str) -> None:
         auth_route["mode"] = mode
         await render()
+
+    async def go_login() -> None:
+        await set_auth_mode("login")
+
+    async def go_register_tenant() -> None:
+        await set_auth_mode("register_tenant")
+
+    async def go_register_owner() -> None:
+        await set_auth_mode("register_owner")
 
     state.render_fn = render
     await render()
