@@ -41,6 +41,14 @@ function pinToPassword(pin: string): string {
   return `KS#${pin}#PinAuth!2026`;
 }
 
+// deno-lint-ignore no-explicit-any
+async function cleanupStaleAuthUser(admin: any, email: string): Promise<void> {
+  const { data: staleId } = await admin.rpc("find_stale_auth_user_by_email", { p_email: email });
+  if (staleId) {
+    await admin.auth.admin.deleteUser(String(staleId));
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -166,7 +174,7 @@ Deno.serve(async (req: Request) => {
 
       const [{ data: existingOwner }, { data: existingTenant }, { data: existingAdmin }] = await Promise.all([
         admin.from("owners").select("id").eq("phone", phone).maybeSingle(),
-        admin.from("tenants").select("id").eq("phone", phone).maybeSingle(),
+        admin.from("tenants").select("id").eq("phone", phone).eq("lifecycle_status", "active").maybeSingle(),
         admin.from("admins").select("id").eq("phone", phone).maybeSingle(),
       ]);
 
@@ -182,6 +190,8 @@ Deno.serve(async (req: Request) => {
 
       const email = phoneToEmail(phone);
       const password = pinToPassword(pin);
+
+      await cleanupStaleAuthUser(admin, email);
 
       const { data: created, error: createErr } = await admin.auth.admin.createUser({
         email,
@@ -278,6 +288,7 @@ Deno.serve(async (req: Request) => {
         .from("tenants")
         .select("id, auth_user_id")
         .eq("phone", phone)
+        .eq("lifecycle_status", "active")
         .maybeSingle();
       if (existingTenant) {
         return json(
@@ -295,6 +306,8 @@ Deno.serve(async (req: Request) => {
 
       const email = phoneToEmail(phone);
       const password = pinToPassword(pin);
+
+      await cleanupStaleAuthUser(admin, email);
 
       const { data: created, error: createErr } = await admin.auth.admin.createUser({
         email,
@@ -425,6 +438,7 @@ Deno.serve(async (req: Request) => {
         await admin.from("tenants").update({ phone }).eq("id", tenant.id);
         return json({ ok: true, updated: true });
       } else {
+        await cleanupStaleAuthUser(admin, email);
         const { data: created, error: createErr } = await admin.auth.admin.createUser({
           email,
           password,
@@ -495,7 +509,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: tenant, error: tErr } = await admin
         .from("tenants")
-        .select("id, owner_id, auth_user_id, lifecycle_status")
+        .select("id, owner_id, auth_user_id, phone, lifecycle_status")
         .eq("id", tenantId)
         .eq("owner_id", userRes.user.id)
         .maybeSingle();
@@ -506,6 +520,8 @@ Deno.serve(async (req: Request) => {
 
       if (tenant.auth_user_id) {
         await admin.auth.admin.deleteUser(tenant.auth_user_id);
+      } else if (tenant.phone) {
+        await cleanupStaleAuthUser(admin, phoneToEmail(tenant.phone));
       }
 
       const nowIso = new Date().toISOString();
@@ -541,7 +557,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: tenant, error: tErr } = await admin
         .from("tenants")
-        .select("id, owner_id, auth_user_id, lifecycle_status")
+        .select("id, owner_id, auth_user_id, phone, lifecycle_status")
         .eq("id", tenantId)
         .eq("owner_id", userRes.user.id)
         .maybeSingle();
@@ -552,6 +568,8 @@ Deno.serve(async (req: Request) => {
 
       if (tenant.auth_user_id) {
         await admin.auth.admin.deleteUser(tenant.auth_user_id);
+      } else if (tenant.phone) {
+        await cleanupStaleAuthUser(admin, phoneToEmail(tenant.phone));
       }
 
       const nowIso = new Date().toISOString();
@@ -618,7 +636,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: tenant, error: tErr } = await admin
         .from("tenants")
-        .select("id, auth_user_id, aadhaar_doc_path, secondary_id_doc_path")
+        .select("id, auth_user_id, phone, aadhaar_doc_path, secondary_id_doc_path")
         .eq("id", tenantId)
         .maybeSingle();
       if (tErr || !tenant) return json({ error: "Tenant not found" }, 404);
@@ -655,6 +673,8 @@ Deno.serve(async (req: Request) => {
 
       if (tenant.auth_user_id) {
         await admin.auth.admin.deleteUser(tenant.auth_user_id);
+      } else if (tenant.phone) {
+        await cleanupStaleAuthUser(admin, phoneToEmail(tenant.phone));
       }
 
       return json({ ok: true, deleted_files: allPaths.length });
