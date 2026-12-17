@@ -1,8 +1,10 @@
 """KirayaSetu: FastAPI + Jinja2 bilingual (English & Hindi) Tenant & Rent Management app."""
 
+import asyncio
 from datetime import date, datetime, timezone
 import math
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
@@ -246,6 +248,9 @@ async def home(request: Request):
     return RedirectResponse(url="/tenant", status_code=303)
 
 
+_LOGIN_OWNERS_CACHE: Dict[str, Any] = {"ts": 0.0, "owners": []}
+
+
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
     user = await get_current_user(request)
@@ -254,12 +259,18 @@ async def login_page(request: Request):
             return RedirectResponse(url="/admin", status_code=303)
         return RedirectResponse(url="/owner" if user.role == "owner" else "/tenant", status_code=303)
     lang = get_request_lang(request)
-    owners: List[Dict[str, Any]] = []
-    try:
-        boot = await db.invoke_function("auth-pin", {"action": "check_bootstrap"})
-        owners = boot.get("owners", [])
-    except SupabaseError:
-        pass
+    now = time.monotonic()
+    if now - _LOGIN_OWNERS_CACHE["ts"] < 30.0 and _LOGIN_OWNERS_CACHE["owners"]:
+        owners = _LOGIN_OWNERS_CACHE["owners"]
+    else:
+        owners = []
+        try:
+            boot = await db.invoke_function("auth-pin", {"action": "check_bootstrap"})
+            owners = boot.get("owners", [])
+            _LOGIN_OWNERS_CACHE["owners"] = owners
+            _LOGIN_OWNERS_CACHE["ts"] = now
+        except SupabaseError:
+            pass
     return render(
         request,
         "login.html",
@@ -474,10 +485,12 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
     if tab not in ("all", "by_owner", "approvals", "deleted"):
         tab = "all"
 
-    owners = await db.select("owners", user.access_token, {"order": "created_at.desc"})
-    tenants = await db.select("tenants", user.access_token, {"order": "created_at.desc"})
-    members = await db.select("household_members", user.access_token, {"is_active": "eq.true", "order": "created_at.asc"})
-    payments = await db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "500"})
+    owners, tenants, members, payments = await asyncio.gather(
+        db.select("owners", user.access_token, {"order": "created_at.desc"}),
+        db.select("tenants", user.access_token, {"order": "created_at.desc"}),
+        db.select("household_members", user.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
+        db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "500"}),
+    )
 
     owner_map = {o["id"]: o for o in owners}
     for ow in owners:
@@ -638,6 +651,7 @@ async def admin_review_owner(
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
         await db.rpc("admin_review_owner", user.access_token, {"p_owner_id": owner_id, "p_decision": decision, "p_note": note.strip()})
+        _LOGIN_OWNERS_CACHE["ts"] = 0.0
     except SupabaseError as exc:
         return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
     msg_en = "Owner approved!" if decision == "approve" else "Owner rejected."
@@ -658,20 +672,22 @@ async def _require_owner_profile(request: Request) -> Tuple[Optional[CurrentUser
 
 
 async def _owner_pending_count(user: CurrentUser) -> int:
-    tenants = await db.select(
-        "tenants",
-        user.access_token,
-        {"select": "id,approval_status", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active"},
-    )
-    members = await db.select(
-        "household_members",
-        user.access_token,
-        {"select": "id,status", "is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)"},
-    )
-    cash_pending = await db.select(
-        "payments",
-        user.access_token,
-        {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+    tenants, members, cash_pending = await asyncio.gather(
+        db.select(
+            "tenants",
+            user.access_token,
+            {"select": "id,approval_status", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active"},
+        ),
+        db.select(
+            "household_members",
+            user.access_token,
+            {"select": "id,status", "is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)"},
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+        ),
     )
     t_pending = sum(1 for x in tenants if x.get("approval_status") == "pending")
     return t_pending + len(members) + len(cash_pending)
@@ -696,31 +712,33 @@ async def owner_dashboard(
 
     lang = user.lang
     month = current_billing_month()
-    tenants = await db.select(
-        "tenants",
-        user.access_token,
-        {
-            "select": "*",
-            "owner_id": f"eq.{user.user_id}",
-            "is_active": "eq.true",
-            "lifecycle_status": "eq.active",
-            "order": "room_number.asc,created_at.desc",
-        },
-    )
-    payments = await db.select(
-        "payments",
-        user.access_token,
-        {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{month}"},
-    )
-    pending_members = await db.select(
-        "household_members",
-        user.access_token,
-        {"select": "id", "is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)"},
-    )
-    pending_cash = await db.select(
-        "payments",
-        user.access_token,
-        {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+    tenants, payments, pending_members, pending_cash = await asyncio.gather(
+        db.select(
+            "tenants",
+            user.access_token,
+            {
+                "select": "*",
+                "owner_id": f"eq.{user.user_id}",
+                "is_active": "eq.true",
+                "lifecycle_status": "eq.active",
+                "order": "room_number.asc,created_at.desc",
+            },
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{month}"},
+        ),
+        db.select(
+            "household_members",
+            user.access_token,
+            {"select": "id", "is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)"},
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+        ),
     )
 
     paid_by_tenant: Dict[str, float] = {}
@@ -953,22 +971,24 @@ async def owner_tenant_detail(request: Request, tenant_id: str):
     if not tenant or tenant.get("lifecycle_status") == "deleted":
         return redirect_with_flash("/owner", "error", "Tenant not found.", "किरायेदार नहीं मिला।", user)
 
-    members = await db.select(
-        "household_members",
-        user.access_token,
-        {"tenant_id": f"eq.{tenant_id}", "is_active": "eq.true", "order": "created_at.asc"},
+    members, rent_history, payments, badge = await asyncio.gather(
+        db.select(
+            "household_members",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant_id}", "is_active": "eq.true", "order": "created_at.asc"},
+        ),
+        db.select(
+            "rent_history",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant_id}", "order": "created_at.desc", "limit": "20"},
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": "36"},
+        ),
+        _owner_pending_count(user),
     )
-    rent_history = await db.select(
-        "rent_history",
-        user.access_token,
-        {"tenant_id": f"eq.{tenant_id}", "order": "created_at.desc", "limit": "20"},
-    )
-    payments = await db.select(
-        "payments",
-        user.access_token,
-        {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": "36"},
-    )
-    badge = await _owner_pending_count(user)
 
     return render(
         request,
@@ -1461,29 +1481,29 @@ async def owner_approvals_page(request: Request):
     if not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/owner", status_code=303)
 
-    tenants = await db.select(
-        "tenants",
-        user.access_token,
-        {"select": "*", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active"},
+    tenants, pending_members, pending_cash_payments = await asyncio.gather(
+        db.select(
+            "tenants",
+            user.access_token,
+            {"select": "*", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active"},
+        ),
+        db.select(
+            "household_members",
+            user.access_token,
+            {"is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)", "order": "created_at.asc"},
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending", "order": "created_at.asc"},
+        ),
     )
     tenant_map = {item["id"]: item for item in tenants}
     pending_tenants = [item for item in tenants if item.get("approval_status") == "pending"]
-
-    pending_members = await db.select(
-        "household_members",
-        user.access_token,
-        {"is_active": "eq.true", "status": "in.(pending_add,pending_edit,pending_remove)", "order": "created_at.asc"},
-    )
     for pm in pending_members:
         t_info = tenant_map.get(pm["tenant_id"], {})
         pm["tenant_name"] = t_info.get("full_name", "")
         pm["tenant_room"] = t_info.get("room_number", "")
-
-    pending_cash_payments = await db.select(
-        "payments",
-        user.access_token,
-        {"owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending", "order": "created_at.asc"},
-    )
     for cp in pending_cash_payments:
         t_info = tenant_map.get(cp["tenant_id"], {})
         cp["tenant_name"] = t_info.get("full_name", "")
@@ -1516,15 +1536,17 @@ async def owner_payments_page(request: Request, month: str = ""):
         return RedirectResponse(url="/owner", status_code=303)
     billing_month = month.strip() or current_billing_month()
 
-    tenants = await db.select(
-        "tenants",
-        user.access_token,
-        {"select": "id,full_name,room_number,tenant_code,monthly_rent", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,full_name.asc"},
-    )
-    payments = await db.select(
-        "payments",
-        user.access_token,
-        {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{billing_month}"},
+    tenants, payments = await asyncio.gather(
+        db.select(
+            "tenants",
+            user.access_token,
+            {"select": "id,full_name,room_number,tenant_code,monthly_rent", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,full_name.asc"},
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{billing_month}"},
+        ),
     )
     paid_map: Dict[str, float] = {}
     pending_cash_map: Dict[str, float] = {}
@@ -1722,11 +1744,13 @@ async def _load_tenant_and_owner(user: CurrentUser):
     owner = None
     unread_count = 0
     if tenant:
-        owner = await db.select("owners", user.access_token, {"id": f"eq.{tenant['owner_id']}"}, single=True)
-        unread = await db.select(
-            "notifications",
-            user.access_token,
-            {"tenant_id": f"eq.{tenant['id']}", "is_read": "eq.false", "select": "id"},
+        owner, unread = await asyncio.gather(
+            db.select("owners", user.access_token, {"id": f"eq.{tenant['owner_id']}"}, single=True),
+            db.select(
+                "notifications",
+                user.access_token,
+                {"tenant_id": f"eq.{tenant['id']}", "is_read": "eq.false", "select": "id"},
+            ),
         )
         unread_count = len(unread)
     else:
@@ -1765,15 +1789,17 @@ async def tenant_dashboard(request: Request):
         )
 
     month = current_billing_month()
-    unread_notifications = await db.select(
-        "notifications",
-        user.access_token,
-        {"tenant_id": f"eq.{tenant['id']}", "is_read": "eq.false", "order": "created_at.desc"},
-    )
-    payments = await db.select(
-        "payments",
-        user.access_token,
-        {"tenant_id": f"eq.{tenant['id']}", "billing_month": f"eq.{month}", "select": "amount_paid,approval_status"},
+    unread_notifications, payments = await asyncio.gather(
+        db.select(
+            "notifications",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant['id']}", "is_read": "eq.false", "order": "created_at.desc"},
+        ),
+        db.select(
+            "payments",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant['id']}", "billing_month": f"eq.{month}", "select": "amount_paid,approval_status"},
+        ),
     )
     paid_this_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "approved")
     pending_cash_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "pending")

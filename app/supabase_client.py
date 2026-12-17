@@ -1,6 +1,8 @@
 """Lightweight async Supabase HTTP client using httpx (PostgREST, Storage, Auth, Edge Functions)."""
 
+import asyncio
 from typing import Any, Dict, List, Optional, Tuple
+import weakref
 import httpx
 
 from app.config import get_settings
@@ -24,6 +26,16 @@ class SupabaseClient:
         self.base_url = settings.supabase_url
         self.publishable_key = settings.supabase_publishable_key
         self._timeout = httpx.Timeout(20.0, connect=10.0)
+        self._limits = httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=30.0)
+        self._clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        client = self._clients.get(loop)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(timeout=self._timeout, limits=self._limits)
+            self._clients[loop] = client
+        return client
 
     def _headers(self, access_token: Optional[str] = None, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         headers: Dict[str, str] = {
@@ -55,8 +67,8 @@ class SupabaseClient:
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                return await client.request(method, url, **kwargs)
+            client = self._get_client()
+            return await client.request(method, url, **kwargs)
         except httpx.HTTPError as exc:
             raise SupabaseError(
                 "Unable to reach database service. Please try again.",
