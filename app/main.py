@@ -603,6 +603,29 @@ async def admin_restore_tenant(request: Request, tenant_id: str):
     )
 
 
+@app.post("/admin/tenants/{tenant_id}/delete")
+async def admin_delete_tenant(request: Request, tenant_id: str, redirect_to: str = Form("/admin")):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    target = redirect_to if redirect_to.startswith("/admin") else "/admin"
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "admin_delete_tenant", "tenant_id": tenant_id},
+            user.access_token,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(
+        target,
+        "success",
+        "Tenant and all associated data, uploaded documents, and login account permanently deleted.",
+        "किरायेदार और उनसे जुड़ा सारा डेटा, अपलोड दस्तावेज़ व लॉग इन खाता हमेशा के लिए डिलीट कर दिया गया।",
+        user,
+    )
+
+
 @app.post("/admin/owners/{owner_id}/review")
 async def admin_review_owner(
     request: Request,

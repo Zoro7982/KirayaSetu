@@ -17,12 +17,34 @@ from ui_helpers import (
     mount_screen,
     open_doc_url,
     show_api_error,
+    show_confirm,
     show_snack,
     status_badge,
     text_field,
     wrap_row,
 )
 from validators import format_inr
+
+
+def _confirm_admin_delete(state: AppState, tid: str, label: str) -> None:
+    lang = state.lang
+
+    async def do_perm_delete() -> None:
+        try:
+            await state.api.invoke("auth-pin", {"action": "admin_delete_tenant", "tenant_id": tid}, state.access_token)
+            show_snack(state, "Tenant and all data permanently deleted.")
+            await render_admin_screen(state)
+        except Exception as exc:
+            show_api_error(state, exc)
+
+    show_confirm(
+        state,
+        f"{t('admin_delete_tenant', lang)}: {label}",
+        t("admin_delete_warning", lang),
+        t("admin_delete_tenant", lang),
+        do_perm_delete,
+        danger=True,
+    )
 
 
 def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, List[Dict[str, Any]]]) -> ft.ExpansionTile:
@@ -36,6 +58,14 @@ def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, 
         detail_controls.append(ft.OutlinedButton(content="Aadhaar Doc", on_click=lambda _e, p=item["aadhaar_doc_path"]: state.page.run_task(open_doc_url, state, p)))
     for m in mems:
         detail_controls.append(ft.Text(f"• {m['full_name']} ({m.get('relation','')}) — {id_type_label(m.get('id_type',''))}: {m.get('id_number','')} [{m.get('status')}]", size=12, color=MUTED))
+    detail_controls.append(
+        ft.FilledButton(
+            content=t("admin_delete_tenant", state.lang),
+            bgcolor=RED,
+            color="#FFFFFF",
+            on_click=lambda _e, tid=item["id"], lbl=item["full_name"]: _confirm_admin_delete(state, tid, lbl),
+        )
+    )
     return ft.ExpansionTile(
         title=ft.Text(f"{item['full_name']} ({item.get('room_number') or item.get('tenant_code', '')})", weight=ft.FontWeight.W_600, size=14, color=BLUE),
         subtitle=ft.Text(f"Status: {item.get('approval_status')} • {item.get('lifecycle_status', 'active')}", size=12),
@@ -215,7 +245,17 @@ async def render_admin_screen(state: AppState) -> None:
                         wrap_row([ft.Text(f"{dt['full_name']} ({dt.get('tenant_code', '')})", weight=ft.FontWeight.BOLD, size=16), status_badge("deleted")]),
                         ft.Text(f"Owner: {ow.get('full_name', '-')} ({ow.get('owner_code', '-')}) • Phone: {dt.get('phone') or '-'}", size=12),
                         ft.Text(f"Deleted: {str(dt.get('deleted_at') or '')[:10]} • Restore before: {str(dt.get('restore_until') or '')[:10]}", size=12, color=RED),
-                        ft.FilledButton(content=t("restore_tenant", lang), bgcolor=GREEN, color="#FFFFFF", on_click=restore_t),
+                        wrap_row(
+                            [
+                                ft.FilledButton(content=t("restore_tenant", lang), bgcolor=GREEN, color="#FFFFFF", on_click=restore_t),
+                                ft.FilledButton(
+                                    content=t("admin_delete_tenant", lang),
+                                    bgcolor=RED,
+                                    color="#FFFFFF",
+                                    on_click=lambda _e, tid=dt["id"], lbl=dt["full_name"]: _confirm_admin_delete(state, tid, lbl),
+                                ),
+                            ]
+                        ),
                     ]
                 )
             )

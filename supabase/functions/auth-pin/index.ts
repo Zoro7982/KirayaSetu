@@ -547,6 +547,125 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, restore_until: restoreUntil });
     }
 
+    async function listBucketFiles(
+      // deno-lint-ignore no-explicit-any
+      client: any,
+      bucket: string,
+      prefix = "",
+    ): Promise<string[]> {
+      const paths: string[] = [];
+      let offset = 0;
+      while (true) {
+        const { data, error } = await client.storage.from(bucket).list(prefix, {
+          limit: 100,
+          offset,
+        });
+        if (error || !data || data.length === 0) break;
+        for (const item of data) {
+          const fullPath = prefix ? `${prefix}/${item.name}` : item.name;
+          if (item.id === null) {
+            const nested = await listBucketFiles(client, bucket, fullPath);
+            paths.push(...nested);
+          } else {
+            paths.push(fullPath);
+          }
+        }
+        if (data.length < 100) break;
+        offset += 100;
+      }
+      return paths;
+    }
+
+    if (action === "admin_delete_tenant") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "admin") {
+        return json({ error: "Only admin can permanently delete tenant" }, 403);
+      }
+
+      const tenantId = String(body.tenant_id ?? "").trim();
+      if (!tenantId) return json({ error: "tenant_id is required" }, 400);
+
+      const { data: tenant, error: tErr } = await admin
+        .from("tenants")
+        .select("id, auth_user_id, aadhaar_doc_path, secondary_id_doc_path")
+        .eq("id", tenantId)
+        .maybeSingle();
+      if (tErr || !tenant) return json({ error: "Tenant not found" }, 404);
+
+      const { data: memRows } = await admin
+        .from("household_members")
+        .select("id_doc_path")
+        .eq("tenant_id", tenantId);
+      const { data: payRows } = await admin
+        .from("payments")
+        .select("screenshot_path")
+        .eq("tenant_id", tenantId);
+
+      const pathSet = new Set<string>();
+      if (tenant.aadhaar_doc_path) pathSet.add(tenant.aadhaar_doc_path);
+      if (tenant.secondary_id_doc_path) pathSet.add(tenant.secondary_id_doc_path);
+      for (const m of memRows ?? []) {
+        if (m.id_doc_path) pathSet.add(m.id_doc_path);
+      }
+      for (const p of payRows ?? []) {
+        if (p.screenshot_path) pathSet.add(p.screenshot_path);
+      }
+      for (const listed of await listBucketFiles(admin, "tenant-docs", tenantId)) {
+        pathSet.add(listed);
+      }
+
+      const allPaths = Array.from(pathSet);
+      if (allPaths.length > 0) {
+        await admin.storage.from("tenant-docs").remove(allPaths);
+      }
+
+      const { error: delErr } = await admin.from("tenants").delete().eq("id", tenantId);
+      if (delErr) return json({ error: delErr.message }, 400);
+
+      if (tenant.auth_user_id) {
+        await admin.auth.admin.deleteUser(tenant.auth_user_id);
+      }
+
+      return json({ ok: true, deleted_files: allPaths.length });
+    }
+
+    if (action === "admin_clear_uploaded_files") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+      if (userRes.user.app_metadata?.role !== "admin") {
+        return json({ error: "Only admin can clear uploaded files" }, 403);
+      }
+
+      const allPaths = await listBucketFiles(admin, "tenant-docs", "");
+      for (let i = 0; i < allPaths.length; i += 100) {
+        await admin.storage.from("tenant-docs").remove(allPaths.slice(i, i + 100));
+      }
+
+      await admin
+        .from("tenants")
+        .update({ aadhaar_doc_path: null, secondary_id_doc_path: null })
+        .not("id", "is", null);
+      await admin
+        .from("household_members")
+        .update({ id_doc_path: null })
+        .not("id", "is", null);
+      await admin
+        .from("payments")
+        .update({ screenshot_path: null })
+        .not("id", "is", null);
+
+      return json({ ok: true, removed_files: allPaths.length });
+    }
+
     return json({ error: `Unknown action: ${action}` }, 400);
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : "Internal error" }, 500);

@@ -61,6 +61,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "delete_tenant": {"en": "Delete Tenant", "hi": "किरायेदार हटाएँ"},
     "delete_warning": {"en": "All tenant data will be removed from your view and the tenant's login account will be permanently deleted.", "hi": "किरायेदार का सारा डेटा आपकी सूची से हट जाएगा और उनका लॉग इन खाता डिलीट हो जाएगा।"},
     "restore_tenant": {"en": "Restore to Owner (2w Backup)", "hi": "वापस बहाल करें (2 सप्ताह बैकअप)"},
+    "admin_delete_tenant": {"en": "Delete Permanently", "hi": "हमेशा के लिए हटाएँ"},
+    "admin_delete_warning": {"en": "WARNING: This will permanently delete this tenant and ALL their data (profile, co-residents, payments, uploaded files, and login account). This cannot be undone!", "hi": "चेतावनी: इससे यह किरायेदार और उनका सारा डेटा (प्रोफ़ाइल, सदस्य, भुगतान, अपलोड फ़ाइलें व लॉग इन खाता) हमेशा के लिए डिलीट हो जाएगा। इसे वापस नहीं लाया जा सकता!"},
     "approve": {"en": "Approve", "hi": "मंज़ूर"},
     "reject": {"en": "Reject", "hi": "अस्वीकार"},
 }

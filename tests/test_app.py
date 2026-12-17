@@ -161,6 +161,7 @@ def test_vacate_old_tenants_and_delete_routes_require_auth():
     assert client.post("/owner/tenants/t1/delete", follow_redirects=False).status_code == 303
     assert client.post("/tenant/vacate", data={"vacate_date": "2026-12-31"}, follow_redirects=False).status_code == 303
     assert client.post("/admin/tenants/t1/restore", follow_redirects=False).status_code == 303
+    assert client.post("/admin/tenants/t1/delete", follow_redirects=False).status_code == 303
 
     owner_detail = (BASE_DIR / "templates" / "owner" / "tenant_detail.html").read_text(encoding="utf-8")
     assert "/confirm-vacate" in owner_detail
@@ -171,3 +172,5 @@ def test_vacate_old_tenants_and_delete_routes_require_auth():
     admin_tpl = (BASE_DIR / "templates" / "admin" / "dashboard.html").read_text(encoding="utf-8")
     assert "deleted_tenants" in admin_tpl
     assert "/restore" in admin_tpl
+    assert "openAdminDeleteModal" in admin_tpl
+    assert "admin_delete_tenant_warning" in admin_tpl
