@@ -47,6 +47,8 @@ class AppState:
     refresh_token: str = ""
     role: str = ""
     user_id: str = ""
+    email: str = ""
+    email_verified: bool = False
     owner_tab: int = 0
     tenant_tab: int = 0
     admin_tab: int = 0
@@ -457,14 +459,27 @@ async def open_doc_url(state: AppState, path: str) -> None:
         show_api_error(state, exc)
 
 
-async def save_session(state: AppState, session: Dict[str, Any], role: str) -> None:
+async def save_session(
+    state: AppState,
+    session: Dict[str, Any],
+    role: str,
+    email: str = "",
+    email_verified: bool = False,
+) -> None:
     state.access_token = session["access_token"]
     state.refresh_token = session.get("refresh_token", "")
     state.role = role
     user = session.get("user") or {}
     state.user_id = str(user.get("id", ""))
+    raw_email = str(email or user.get("email") or "").strip().lower()
+    if raw_email.endswith("@kirayasetu.in"):
+        raw_email = ""
+    state.email = raw_email
+    state.email_verified = bool(email_verified)
     await state.prefs.set("ks_refresh_token", state.refresh_token)
     await state.prefs.set("ks_role", role)
+    await state.prefs.set("ks_email", state.email)
+    await state.prefs.set("ks_email_verified", "1" if state.email_verified else "0")
     await state.prefs.set("ks_lang", state.lang)
 
 
@@ -473,12 +488,16 @@ async def clear_session(state: AppState) -> None:
     state.refresh_token = ""
     state.role = ""
     state.user_id = ""
+    state.email = ""
+    state.email_verified = False
     state.owner_tab = 0
     state.tenant_tab = 0
     state.admin_tab = 0
     state.extra.clear()
     await state.prefs.remove("ks_refresh_token")
     await state.prefs.remove("ks_role")
+    await state.prefs.remove("ks_email")
+    await state.prefs.remove("ks_email_verified")
 
 
 def make_appbar(

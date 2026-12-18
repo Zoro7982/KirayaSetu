@@ -73,6 +73,14 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "tenant_delete_unapproved_warn": {"en": "WARNING: Your unapproved profile, uploaded files, and login will be deleted so you can register again under a different Owner ID. Continue?", "hi": "चेतावनी: आपकी लंबित/अस्वीकृत प्रोफ़ाइल, फ़ाइलें व लॉग इन हटा दिया जाएगा ताकि आप नए मकान मालिक आईडी के साथ फिर से रजिस्टर कर सकें।"},
     "approve": {"en": "Approve", "hi": "मंज़ूर"},
     "reject": {"en": "Reject", "hi": "अस्वीकार"},
+    "continue_google": {"en": "Continue with Google", "hi": "Google से जारी रखें"},
+    "email_or_mobile": {"en": "Email ID or Mobile Number", "hi": "ईमेल आईडी या मोबाइल नंबर"},
+    "password_or_pin": {"en": "Password or 4-digit PIN", "hi": "पासवर्ड या 4-अंकीय पिन"},
+    "email_addr": {"en": "Email Address", "hi": "ईमेल पता"},
+    "password_min6": {"en": "Password (min 6 chars)", "hi": "पासवर्ड (कम से कम 6 अक्षर)"},
+    "verify_email_title": {"en": "Verify Email Address", "hi": "ईमेल पता सत्यापित करें"},
+    "otp_code": {"en": "6-Digit Verification Code", "hi": "6-अंकीय सत्यापन कोड"},
+    "remove_lock": {"en": "Remove Lock", "hi": "लॉक हटाएँ"},
 }
 
 

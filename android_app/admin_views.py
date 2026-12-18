@@ -34,13 +34,20 @@ from validators import format_inr, normalize_phone, parse_whole_number
 
 
 async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
-    owners, tenants, members, payments = await asyncio.gather(
+    async def _safe_lockouts() -> List[Dict[str, Any]]:
+        try:
+            return await state.api.select("auth_lockouts", state.access_token, {"order": "last_attempt_at.desc"})
+        except Exception:
+            return []
+
+    owners, tenants, members, payments, lockouts = await asyncio.gather(
         state.api.select("owners", state.access_token, {"order": "created_at.desc"}),
         state.api.select("tenants", state.access_token, {"order": "created_at.desc"}),
         state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
         state.api.select("payments", state.access_token, {"order": "created_at.desc", "limit": "500"}),
+        _safe_lockouts(),
     )
-    return {"owners": owners, "tenants": tenants, "members": members, "payments": payments}
+    return {"owners": owners, "tenants": tenants, "members": members, "payments": payments, "lockouts": lockouts}
 
 
 def _sync_admin_bg(state: AppState) -> None:
@@ -677,6 +684,55 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
             controls.append(card(p_ctrls))
 
     elif state.admin_tab == 2:
+        raw_lockouts = data.get("lockouts", [])
+        now_dt = datetime.now(timezone.utc)
+        lockouts = []
+        for lk in raw_lockouts:
+            rem_s = 0
+            if lk.get("locked_until"):
+                try:
+                    lu_dt = datetime.fromisoformat(str(lk["locked_until"]).replace("Z", "+00:00"))
+                    rem_s = max(0, int((lu_dt - now_dt).total_seconds()))
+                except ValueError:
+                    rem_s = 0
+            if lk.get("requires_admin_unlock") or rem_s > 0 or int(lk.get("consecutive_failures") or 0) > 0:
+                lockouts.append((lk, rem_s))
+
+        controls.append(ft.Text(f"Locked Accounts ({len(lockouts)})", weight=ft.FontWeight.BOLD, size=15, color=RED))
+        for lk, rem_s in lockouts:
+            def do_unlock(_e: ft.ControlEvent, ident: str = lk["identifier"]) -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    c["lockouts"] = [row for row in c.get("lockouts", []) if row.get("identifier") != ident]
+
+                _run_optimistic_admin(
+                    state,
+                    mutate,
+                    lambda: state.api.invoke("auth-pin", {"action": "admin_unlock_account", "identifier": ident}, state.access_token),
+                    "Lock removed!",
+                )
+
+            status_txt = (
+                "24h Lock — Admin Unlock Only"
+                if lk.get("requires_admin_unlock")
+                else (f"Cooldown: {rem_s}s left" if rem_s > 0 else f"Failures: {lk.get('consecutive_failures', 0)}")
+            )
+            controls.append(
+                card(
+                    [
+                        wrap_row(
+                            [
+                                ft.Text(f"{lk.get('display_name') or lk.get('identifier')}", weight=ft.FontWeight.BOLD, size=15),
+                                badge(status_txt, "#FCE8E6", RED),
+                            ]
+                        ),
+                        ft.Text(f"{lk.get('email') or lk.get('phone') or '-'} • Stage {lk.get('stage', 0)}/5 • Failures: {lk.get('consecutive_failures', 0)}", size=12, color=MUTED),
+                        ft.FilledButton(content=t("remove_lock", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=lk["identifier"]: do_unlock(e, i)),
+                    ]
+                )
+            )
+        if not lockouts:
+            controls.append(card([ft.Text("No locked accounts.", color=MUTED)]))
+
         pend = [o for o in active_owners if o.get("approval_status") == "pending"]
         pend_t = [x for x in raw_tenants if x.get("approval_status") == "pending" and x.get("lifecycle_status") == "active" and owner_map.get(x["owner_id"], {}).get("is_active", True)]
         pend_m = [

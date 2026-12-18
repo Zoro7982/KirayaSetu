@@ -11,11 +11,18 @@ from app.config import get_settings
 class SupabaseError(Exception):
     """Raised when Supabase returns an error response."""
 
-    def __init__(self, message: str, status_code: int = 400, message_hi: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 400,
+        message_hi: str = "",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.message_hi = message_hi or message
         self.status_code = status_code
+        self.payload: Dict[str, Any] = payload or {}
 
 
 class SupabaseClient:
@@ -48,11 +55,11 @@ class SupabaseClient:
         return headers
 
     @staticmethod
-    def _extract_error(resp: httpx.Response) -> Tuple[str, str]:
+    def _extract_error_payload(resp: httpx.Response) -> Tuple[str, str, Dict[str, Any]]:
         try:
             payload = resp.json()
         except Exception:
-            return (resp.text or f"Request failed ({resp.status_code})", "")
+            return (resp.text or f"Request failed ({resp.status_code})", "", {})
         if isinstance(payload, dict):
             msg = (
                 payload.get("error_description")
@@ -62,8 +69,13 @@ class SupabaseClient:
                 or str(payload)
             )
             msg_hi = payload.get("error_hi", "")
-            return str(msg), str(msg_hi)
-        return str(payload), ""
+            return str(msg), str(msg_hi), payload
+        return str(payload), "", {}
+
+    @classmethod
+    def _extract_error(cls, resp: httpx.Response) -> Tuple[str, str]:
+        msg, msg_hi, _ = cls._extract_error_payload(resp)
+        return msg, msg_hi
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         try:
@@ -86,8 +98,22 @@ class SupabaseClient:
         headers = self._headers(access_token, {"Content-Type": "application/json"})
         resp = await self._request("POST", url, json=payload, headers=headers)
         if resp.status_code >= 400:
-            msg, msg_hi = self._extract_error(resp)
-            raise SupabaseError(msg, resp.status_code, msg_hi)
+            msg, msg_hi, data = self._extract_error_payload(resp)
+            raise SupabaseError(msg, resp.status_code, msg_hi, data)
+        return resp.json()
+
+    async def exchange_pkce_code(self, auth_code: str, code_verifier: str) -> Dict[str, Any]:
+        url = f"{self.base_url}/auth/v1/token?grant_type=pkce"
+        headers = self._headers(None, {"Content-Type": "application/json"})
+        resp = await self._request(
+            "POST",
+            url,
+            json={"auth_code": auth_code, "code_verifier": code_verifier},
+            headers=headers,
+        )
+        if resp.status_code >= 400:
+            msg, msg_hi, data = self._extract_error_payload(resp)
+            raise SupabaseError(msg, resp.status_code, msg_hi, data)
         return resp.json()
 
     async def refresh_session(self, refresh_token: str) -> Dict[str, Any]:

@@ -389,3 +389,40 @@ input:focus, select:focus, textarea:focus {
   border: 1px solid var(--border);
   margin-top: 6px;
 }
+
+.btn-google {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #ffffff;
+  color: #1f2937;
+  border: 1px solid #cbd5e1;
+  font-weight: 700;
+}
+
+.btn-google:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.or-sep {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  margin: 14px 0;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.or-sep::before,
+.or-sep::after {
+  content: "";
+  flex: 1;
+  border-bottom: 1px solid var(--border);
+}
+
+.or-sep span {
+  padding: 0 10px;
+}

@@ -246,6 +246,36 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "admin_edit_profile": {"en": "View / Edit Profile", "hi": "प्रोफ़ाइल देखें / बदलें"},
     "admin_impersonate": {"en": "Impersonate User", "hi": "यूज़र के रूप में खोलें"},
     "admin_return_to_admin": {"en": "Exit Impersonation (Back to Admin)", "hi": "एडमिन पैनल पर वापस जाएँ"},
+    "continue_with_google": {"en": "Continue with Google", "hi": "Google से जारी रखें"},
+    "or_divider": {"en": "or", "hi": "या"},
+    "email_or_mobile": {"en": "Email ID or Mobile Number", "hi": "ईमेल आईडी या मोबाइल नंबर"},
+    "password_or_pin": {"en": "Password (or existing 4-digit PIN)", "hi": "पासवर्ड (या पुराना 4-अंकीय पिन)"},
+    "email_label": {"en": "Email Address", "hi": "ईमेल पता"},
+    "password_label": {"en": "Password (min 6 characters)", "hi": "पासवर्ड (कम से कम 6 अक्षर)"},
+    "email_verify_title": {"en": "Verify Your Email Address", "hi": "अपना ईमेल पता सत्यापित करें"},
+    "email_verify_old_sub": {
+        "en": "To keep your account secure and enable Email / Google Sign-In, please register and verify your email address before continuing.",
+        "hi": "अपने खाते को सुरक्षित रखने और ईमेल / गूगल लॉग इन शुरू करने के लिए, कृपया आगे बढ़ने से पहले अपना ईमेल दर्ज कर सत्यापित करें।",
+    },
+    "email_verify_pending_sub": {
+        "en": "We sent a verification link and 6-digit code to your email. Click the link in your inbox or enter the 6-digit code below.",
+        "hi": "हमने आपके ईमेल पर सत्यापन लिंक और 6-अंकीय कोड भेजा है। अपने इनबॉक्स में लिंक पर क्लिक करें या नीचे 6-अंकीय कोड दर्ज करें।",
+    },
+    "new_password_optional": {
+        "en": "Set New Password (optional, min 6 chars — leave blank to keep current PIN)",
+        "hi": "नया पासवर्ड सेट करें (वैकल्पिक, कम से कम 6 अक्षर — पुराना पिन रखने के लिए खाली छोड़ें)",
+    },
+    "otp_code_label": {"en": "6-Digit Verification Code", "hi": "6-अंकीय सत्यापन कोड"},
+    "verify_code_btn": {"en": "Verify Email Code", "hi": "कोड सत्यापित करें"},
+    "send_verify_btn": {"en": "Send Verification Email", "hi": "सत्यापन ईमेल भेजें"},
+    "resend_email_btn": {"en": "Resend Email", "hi": "ईमेल दोबारा भेजें"},
+    "check_verified_btn": {"en": "I Clicked the Link — Check Now", "hi": "मैंने लिंक खोला — अभी जाँचें"},
+    "link_google_verify": {"en": "Or Verify Instantly with Google", "hi": "या Google से तुरंत सत्यापित करें"},
+    "google_complete_title": {"en": "Complete Google Registration", "hi": "Google पंजीकरण पूरा करें"},
+    "google_complete_sub": {"en": "Confirm whether you are registering as a Tenant or Property Owner.", "hi": "पुष्टि करें कि आप किरायेदार के रूप में जुड़ रहे हैं या मकान मालिक के रूप में।"},
+    "admin_locked_accounts": {"en": "Locked Accounts (Brute-Force Protection)", "hi": "लॉक किए गए खाते (पासवर्ड सुरक्षा)"},
+    "admin_unlock_btn": {"en": "Remove Lock", "hi": "लॉक हटाएँ"},
+    "no_locked_accounts": {"en": "No accounts are currently locked or failing login.", "hi": "वर्तमान में कोई खाता लॉक नहीं है।"},
 }
 
 

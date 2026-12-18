@@ -18,6 +18,7 @@ SESSION_COOKIE = "ks_session"
 ADMIN_BACKUP_COOKIE = "ks_admin_backup"
 LANG_COOKIE = "ks_lang"
 FLASH_COOKIE = "ks_flash"
+LOCKOUT_COOKIE = "ks_lockout"
 
 
 @dataclass
@@ -28,6 +29,8 @@ class CurrentUser:
     refresh_token: str
     expires_at: int
     lang: str
+    email: str = ""
+    email_verified: bool = False
     refreshed_session: Optional[Dict[str, Any]] = None
 
 
@@ -57,9 +60,18 @@ def decode_signed_cookie(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def set_session_cookies(response: Response, session: Dict[str, Any], role: str) -> None:
+def set_session_cookies(
+    response: Response,
+    session: Dict[str, Any],
+    role: str,
+    email: str = "",
+    email_verified: bool = False,
+) -> None:
     user = session.get("user") or {}
     user_id = str(user.get("id") or "")
+    raw_email = str(email or user.get("email") or "").strip().lower()
+    if raw_email.endswith("@kirayasetu.in"):
+        raw_email = ""
     expires_at = int(session.get("expires_at") or (time.time() + int(session.get("expires_in", 3600))))
     payload = {
         "access_token": session["access_token"],
@@ -67,6 +79,8 @@ def set_session_cookies(response: Response, session: Dict[str, Any], role: str) 
         "expires_at": expires_at,
         "user_id": user_id,
         "role": role,
+        "email": raw_email,
+        "email_verified": bool(email_verified),
     }
     response.set_cookie(
         key=SESSION_COOKIE,
@@ -83,6 +97,50 @@ def clear_session_cookies(response: Response) -> None:
     response.delete_cookie(SESSION_COOKIE, path="/")
 
 
+def set_lockout(
+    response: Response,
+    remaining_seconds: int = 0,
+    requires_admin_unlock: bool = False,
+    stage: int = 0,
+    email_verification_pending: bool = False,
+    pending_email: str = "",
+) -> None:
+    payload = {
+        "remaining_seconds": max(0, int(remaining_seconds)),
+        "requires_admin_unlock": bool(requires_admin_unlock),
+        "stage": int(stage),
+        "captured_at": int(time.time()),
+        "email_verification_pending": bool(email_verification_pending),
+        "pending_email": pending_email,
+    }
+    response.set_cookie(
+        key=LOCKOUT_COOKIE,
+        value=encode_signed_cookie(payload),
+        httponly=True,
+        samesite="lax",
+        max_age=120,
+        path="/",
+    )
+
+
+def pop_lockout(request: Request) -> Optional[Dict[str, Any]]:
+    raw = request.cookies.get(LOCKOUT_COOKIE)
+    if not raw:
+        return None
+    data = decode_signed_cookie(raw)
+    if not data:
+        return None
+    elapsed = max(0, int(time.time()) - int(data.get("captured_at") or 0))
+    rem = max(0, int(data.get("remaining_seconds") or 0) - elapsed)
+    return {
+        "remaining_seconds": rem,
+        "requires_admin_unlock": bool(data.get("requires_admin_unlock")),
+        "stage": int(data.get("stage") or 0),
+        "email_verification_pending": bool(data.get("email_verification_pending")),
+        "pending_email": str(data.get("pending_email") or ""),
+    }
+
+
 def set_admin_backup_cookie(
     response: Response,
     admin_user: CurrentUser,
@@ -94,6 +152,8 @@ def set_admin_backup_cookie(
         "refresh_token": admin_user.refresh_token,
         "expires_at": admin_user.expires_at,
         "user_id": admin_user.user_id,
+        "email": admin_user.email,
+        "email_verified": admin_user.email_verified,
         "target_role": target_role,
         "target_label": target_label,
     }
@@ -176,6 +236,8 @@ async def get_current_user(request: Request) -> Optional[CurrentUser]:
                 refresh_token=refreshed["refresh_token"],
                 expires_at=new_exp,
                 lang=lang,
+                email=str(data.get("email") or ""),
+                email_verified=bool(data.get("email_verified")),
                 refreshed_session=refreshed,
             )
         except SupabaseError:
@@ -192,6 +254,8 @@ async def get_current_user(request: Request) -> Optional[CurrentUser]:
         refresh_token=data.get("refresh_token", ""),
         expires_at=expires_at,
         lang=lang,
+        email=str(data.get("email") or ""),
+        email_verified=bool(data.get("email_verified")),
     )
 
 

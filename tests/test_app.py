@@ -268,3 +268,84 @@ def test_admin_edit_create_impersonate_and_vacated_readonly():
     assert "/admin/tenants/new" in adm_tpl
     assert "/admin/impersonate" in adm_tpl
     assert "vacated_tenants" in adm_tpl
+
+
+def test_google_email_verification_gate_and_bruteforce_lockouts():
+    client = TestClient(app)
+
+    # Migration 0012 & auth-pin escalation checks
+    mig12 = (BASE_DIR / "supabase" / "migrations" / "0012_email_auth_and_bruteforce_lockouts.sql").read_text(encoding="utf-8").lower()
+    assert "email_verified boolean not null default false" in mig12
+    assert "create table if not exists public.auth_lockouts" in mig12
+    assert "requires_admin_unlock boolean not null default false" in mig12
+    assert "create table if not exists public.oauth_handoffs" in mig12
+
+    fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
+    assert "LOCK_STAGE_SECONDS = [0, 60, 120, 240, 3600, 86400]" in fn_src
+    for act in (
+        "register_email_owner",
+        "register_email_tenant",
+        "old_user_register_email",
+        "verify_email_otp",
+        "oauth_resolve",
+        "oauth_complete_registration",
+        "oauth_link_old_user",
+        "admin_unlock_account",
+        "oauth_handoff_save",
+        "oauth_handoff_pop",
+    ):
+        assert act in fn_src
+
+    # Admin unlock route requires admin auth
+    resp_unauth = client.post("/admin/lockouts/unlock", data={"identifier": "user:1"}, follow_redirects=False)
+    assert resp_unauth.status_code == 303
+    assert resp_unauth.headers["location"] == "/ks-admin"
+
+    # Google OAuth start sets PKCE cookie and redirects cleanly to clean /auth/callback
+    resp_google = client.get("/auth/google", follow_redirects=False)
+    assert resp_google.status_code == 302
+    loc = resp_google.headers["location"]
+    assert "/auth/v1/authorize" in loc
+    assert "provider=google" in loc
+    assert "code_challenge_method=s256" in loc
+    assert "ks_oauth_pkce=" in resp_google.headers.get("set-cookie", "")
+
+    # Unverified signed session cookie is strictly gated to /verify-email on /owner, /tenant, /admin
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    unverified_cookie = encode_signed_cookie(
+        {
+            "access_token": "tok_dummy",
+            "refresh_token": "ref_dummy",
+            "expires_at": 9999999999,
+            "user_id": "u-old-1",
+            "role": "owner",
+            "email": "",
+            "email_verified": False,
+        }
+    )
+    client.cookies.set(SESSION_COOKIE, unverified_cookie)
+    for guarded_path in ("/owner", "/tenant", "/admin"):
+        r_gate = client.get(guarded_path, follow_redirects=False)
+        assert r_gate.status_code == 303
+        assert r_gate.headers["location"] == "/verify-email"
+
+    # Login, verify, complete-google & admin lockout UI checks
+    login_tpl = (BASE_DIR / "templates" / "login.html").read_text(encoding="utf-8")
+    assert "/auth/google" in login_tpl
+    assert "login-lockout-box" in login_tpl
+    assert 'name="identifier"' in login_tpl
+
+    adm_tpl = (BASE_DIR / "templates" / "admin" / "dashboard.html").read_text(encoding="utf-8")
+    assert "/admin/lockouts/unlock" in adm_tpl
+    assert "admin_locked_accounts" in adm_tpl
+
+    assert (BASE_DIR / "templates" / "verify_email.html").exists()
+    assert (BASE_DIR / "templates" / "complete_google.html").exists()
+
+    and_auth = (BASE_DIR / "android_app" / "auth_views.py").read_text(encoding="utf-8")
+    assert "render_verify_email_screen" in and_auth
+    assert "render_complete_google_screen" in and_auth
+    assert "_start_google_oauth_flow" in and_auth
+    and_adm = (BASE_DIR / "android_app" / "admin_views.py").read_text(encoding="utf-8")
+    assert "admin_unlock_account" in and_adm

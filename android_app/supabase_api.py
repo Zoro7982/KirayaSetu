@@ -11,11 +11,24 @@ import httpx
 
 
 class ApiError(Exception):
-    def __init__(self, en: str, hi: Optional[str] = None, status: int = 400):
+    def __init__(self, en: str, hi: Optional[str] = None, status: int = 400, payload: Optional[Dict[str, Any]] = None):
         super().__init__(en)
         self.en = en
         self.hi = hi or en
         self.status = status
+        self.payload: Dict[str, Any] = payload or {}
+
+
+def load_web_url() -> str:
+    cfg_path = Path(__file__).resolve().parent / "config.json"
+    web_url = os.getenv("KIRAYASETU_WEB_URL", "").strip()
+    if cfg_path.exists():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            web_url = web_url or str(data.get("web_url", "")).strip()
+        except Exception:
+            pass
+    return (web_url or "https://kiraya-setu-five.vercel.app").rstrip("/")
 
 
 def load_supabase_config() -> tuple[str, str]:
@@ -59,14 +72,20 @@ class SupabaseApi:
         return h
 
     def _parse_err(self, res: httpx.Response) -> ApiError:
+        data: Dict[str, Any] = {}
         try:
-            data = res.json()
-            en = data.get("error") or data.get("message") or res.text
-            hi = data.get("error_hi") or en
+            parsed = res.json()
+            if isinstance(parsed, dict):
+                data = parsed
+                en = data.get("error") or data.get("message") or res.text
+                hi = data.get("error_hi") or en
+            else:
+                en = str(parsed)
+                hi = en
         except Exception:
             en = res.text or f"HTTP {res.status_code}"
             hi = en
-        return ApiError(str(en), str(hi), res.status_code)
+        return ApiError(str(en), str(hi), res.status_code, data)
 
     async def invoke(self, fn: str, payload: Dict[str, Any], token: Optional[str] = None) -> Dict[str, Any]:
         client = self._get_client()

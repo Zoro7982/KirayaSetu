@@ -284,6 +284,9 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
         busy.visible = True
         state.page.update()
         try:
+            raw_auth_email = str(auth_user.get("email") or "").strip().lower()
+            real_email = raw_auth_email if (raw_auth_email and not raw_auth_email.endswith("@kirayasetu.in")) else (state.email or None)
+            email_ok = bool(state.email_verified or (auth_user.get("email_confirmed_at") and real_email))
             inserted = await state.api.insert(
                 "tenants",
                 state.access_token,
@@ -295,6 +298,8 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
                     "full_name": (name_f.value or "").strip(),
                     "room_number": (room_f.value or "").strip(),
                     "phone": normalize_phone(str(meta.get("phone", ""))),
+                    "email": real_email,
+                    "email_verified": email_ok,
                     "hometown": (home_f.value or "").strip(),
                     "last_location": (last_f.value or "").strip(),
                     "aadhaar_number": aad,

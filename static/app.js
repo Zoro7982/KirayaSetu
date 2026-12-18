@@ -637,4 +637,71 @@
       });
     });
   });
+
+  // 10. Brute-force Login Lockout Live Countdown & Submit Lock
+  var lockBox = document.getElementById("login-lockout-box");
+  if (lockBox) {
+    var msgEl = lockBox.querySelector("[data-lockout-msg]");
+    var btnId = lockBox.getAttribute("data-submit-btn");
+    var submitBtn = btnId ? document.getElementById(btnId) : null;
+    var reqAdmin = lockBox.getAttribute("data-requires-admin") === "1";
+    var secLeft = parseInt(lockBox.getAttribute("data-lockout-sec") || "0", 10);
+    var prefix = lockBox.getAttribute("data-prefix") || "Wait time: ";
+    var unlockedText = lockBox.getAttribute("data-unlocked-text") || "Timer finished! You may try logging in again.";
+    var adminText = lockBox.getAttribute("data-admin-text") || "Locked — Only Admin can remove this lock.";
+
+    function fmtLockTime(total) {
+      var h = Math.floor(total / 3600);
+      var m = Math.floor((total % 3600) / 60);
+      var s = total % 60;
+      if (h > 0) return pad(h) + "h " + pad(m) + "m " + pad(s) + "s";
+      if (m > 0) return pad(m) + "m " + pad(s) + "s";
+      return pad(s) + "s";
+    }
+
+    function renderLockout() {
+      if (reqAdmin) {
+        if (submitBtn) submitBtn.disabled = true;
+        if (msgEl) {
+          msgEl.textContent = secLeft > 0 ? adminText + " (" + fmtLockTime(secLeft) + ")" : adminText;
+        }
+        return;
+      }
+      if (secLeft > 0) {
+        if (submitBtn) submitBtn.disabled = true;
+        if (msgEl) msgEl.textContent = prefix + fmtLockTime(secLeft);
+      } else {
+        if (submitBtn) submitBtn.disabled = false;
+        lockBox.className = "alert alert-info";
+        if (msgEl) msgEl.textContent = unlockedText;
+      }
+    }
+
+    renderLockout();
+    if (secLeft > 0) {
+      var lockTimer = setInterval(function () {
+        secLeft -= 1;
+        renderLockout();
+        if (secLeft <= 0) {
+          clearInterval(lockTimer);
+        }
+      }, 1000);
+    }
+  }
+
+  // 11. Complete Google Role Switcher (Tenant vs Property Owner)
+  var gRoleSel = document.getElementById("google_role_choice");
+  if (gRoleSel) {
+    var gTenantBox = document.getElementById("google-tenant-fields");
+    var gOwnerBox = document.getElementById("google-owner-fields");
+    var gPropName = document.getElementById("g_prop_name");
+    var syncGoogleRole = function () {
+      var isOwner = gRoleSel.value === "owner";
+      if (gTenantBox) gTenantBox.style.display = isOwner ? "none" : "block";
+      if (gOwnerBox) gOwnerBox.style.display = isOwner ? "block" : "none";
+      if (gPropName) gPropName.required = isOwner;
+    };
+    syncGoogleRole();
+    gRoleSel.addEventListener("change", syncGoogleRole);
+  }
 })();

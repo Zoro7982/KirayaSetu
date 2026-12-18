@@ -23,6 +23,43 @@
 
 {% if tab == 'approvals' %}
 <div class="card">
+  <h2 class="card-title">{{ t('admin_locked_accounts') }} ({{ lockouts|length if lockouts else 0 }})</h2>
+  {% if not lockouts %}
+    <p class="muted" style="margin:0;">{{ t('no_locked_accounts') }}</p>
+  {% else %}
+    {% for lk in lockouts %}
+    <div class="tenant-item">
+      <div class="row-between">
+        <div>
+          <strong style="font-size:16px;">{{ lk.display_name or lk.identifier }}</strong>
+          {% if lk.role %}<span class="badge badge-info">{{ lk.role|upper }}</span>{% endif %}
+          {% if lk.requires_admin_unlock %}
+            <span class="badge badge-rejected">{{ '24 घंटे लॉक — केवल एडमिन अनलॉक' if lang == 'hi' else '24h Admin-Only Lock' }}</span>
+          {% elif lk.remaining_seconds > 0 %}
+            <span class="badge badge-pending" data-countdown-sec="{{ lk.remaining_seconds }}" data-prefix="{{ 'लॉक: ' if lang == 'hi' else 'Locked: ' }}" data-locked-text="{{ 'टाइमर समाप्त' if lang == 'hi' else 'Cooldown Ended' }}">
+              {{ 'लॉक:' if lang == 'hi' else 'Locked:' }} {{ lk.remaining_seconds }}s
+            </span>
+          {% else %}
+            <span class="badge badge-pending">{{ 'गलत प्रयास:' if lang == 'hi' else 'Failures:' }} {{ lk.consecutive_failures }}</span>
+          {% endif %}
+        </div>
+        <form method="post" action="/admin/lockouts/unlock" style="display:inline;">
+          <input type="hidden" name="identifier" value="{{ lk.identifier }}">
+          <input type="hidden" name="redirect_to" value="/admin?tab=approvals">
+          <button type="submit" class="btn btn-success btn-sm">{{ t('admin_unlock_btn') }}</button>
+        </form>
+      </div>
+      <div class="muted" style="font-size:13px;margin-top:4px;">
+        {% if lk.email %}{{ lk.email }} &bull; {% endif %}
+        {% if lk.phone %}{{ lk.phone }} &bull; {% endif %}
+        {{ 'गलत प्रयास:' if lang == 'hi' else 'Failed attempts:' }} {{ lk.consecutive_failures }} (Stage {{ lk.stage }}/5)
+      </div>
+    </div>
+    {% endfor %}
+  {% endif %}
+</div>
+
+<div class="card">
   <h2 class="card-title">{{ 'मालिक मंज़ूरी कतार (Approval Queue)' if lang == 'hi' else 'Owner Approval Queue' }} ({{ pending_owners|length }})</h2>
   <p class="muted">
     {{ 'नए पंजीकृत मालिक और प्रोफ़ाइल बदलने वाले मालिक यहाँ मंज़ूरी के लिए दिखेंगे।' if lang == 'hi' else 'Newly registered owners and owners who updated their profile appear here for approval.' }}

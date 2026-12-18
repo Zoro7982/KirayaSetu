@@ -80,6 +80,361 @@ async function isPhoneUsedElsewhere(admin: any, phone: string, excludeOwnerId = 
   return false;
 }
 
+function normalizeEmail(raw: unknown): string {
+  return String(raw ?? "").trim().toLowerCase();
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+function isRealEmail(email: string): boolean {
+  return Boolean(email && isValidEmail(email) && !email.endsWith("@kirayasetu.in"));
+}
+
+function isValidPassword(pwd: string): boolean {
+  return pwd.length >= 6;
+}
+
+// Escalating brute-force lockouts: 3 fails -> 1m -> 2m -> 4m -> 1h -> 24h (admin-unlock only)
+const LOCK_STAGE_SECONDS = [0, 60, 120, 240, 3600, 86400];
+
+// deno-lint-ignore no-explicit-any
+async function isEmailUsedElsewhere(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  email: string,
+  excludeOwnerId = "",
+  excludeTenantId = "",
+  excludeAdminId = ""
+): Promise<boolean> {
+  const norm = normalizeEmail(email);
+  if (!norm) return false;
+  const [{ data: ows }, { data: tens }, { data: adms }] = await Promise.all([
+    admin.from("owners").select("id").ilike("email", norm),
+    admin.from("tenants").select("id").ilike("email", norm).eq("lifecycle_status", "active"),
+    admin.from("admins").select("id").ilike("email", norm),
+  ]);
+  if ((adms ?? []).some((a: { id: string }) => a.id !== excludeAdminId)) return true;
+  if ((ows ?? []).some((o: { id: string }) => o.id !== excludeOwnerId)) return true;
+  if ((tens ?? []).some((t: { id: string }) => t.id !== excludeTenantId)) return true;
+  return false;
+}
+
+interface LoginTarget {
+  lockKey: string;
+  userId: string;
+  role: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  authEmail: string;
+  emailConfirmedAt: string | null;
+  profileEmailVerified: boolean;
+  isActive: boolean;
+  lifecycleStatus: string;
+}
+
+// deno-lint-ignore no-explicit-any
+async function resolveLoginTarget(admin: any, rawIdentifier: string, expectedRole = ""): Promise<LoginTarget | null> {
+  const trimmed = rawIdentifier.trim();
+  if (!trimmed) return null;
+
+  const byEmail = trimmed.includes("@");
+  const emailQuery = normalizeEmail(trimmed);
+  const phoneQuery = byEmail ? "" : normalizePhone(trimmed);
+  if (!byEmail && !isValidPhone(phoneQuery)) return null;
+
+  // Check admins -> owners -> active tenants
+  let role = "";
+  let userId = "";
+  let displayName = "";
+  let email = "";
+  let phone = "";
+  let profileEmailVerified = false;
+  let isActive = true;
+  let lifecycleStatus = "active";
+
+  const tryAdmin = !expectedRole || expectedRole === "admin";
+  const tryOwner = !expectedRole || expectedRole === "owner";
+  const tryTenant = !expectedRole || expectedRole === "tenant";
+
+  if (tryAdmin) {
+    const q = byEmail
+      ? admin.from("admins").select("id, full_name, phone, email, email_verified").ilike("email", emailQuery).maybeSingle()
+      : admin.from("admins").select("id, full_name, phone, email, email_verified").eq("phone", phoneQuery).maybeSingle();
+    const { data: adm } = await q;
+    if (adm) {
+      role = "admin";
+      userId = adm.id;
+      displayName = adm.full_name ?? "Admin";
+      email = String(adm.email ?? "");
+      phone = String(adm.phone ?? "");
+      profileEmailVerified = Boolean(adm.email_verified);
+    }
+  }
+
+  if (!userId && tryOwner) {
+    const q = byEmail
+      ? admin.from("owners").select("id, full_name, phone, email, email_verified, is_active").ilike("email", emailQuery).maybeSingle()
+      : admin.from("owners").select("id, full_name, phone, email, email_verified, is_active").eq("phone", phoneQuery).maybeSingle();
+    const { data: ow } = await q;
+    if (ow) {
+      role = "owner";
+      userId = ow.id;
+      displayName = ow.full_name ?? "Owner";
+      email = String(ow.email ?? "");
+      phone = String(ow.phone ?? "");
+      profileEmailVerified = Boolean(ow.email_verified);
+      isActive = ow.is_active !== false;
+    }
+  }
+
+  if (!userId && tryTenant) {
+    const q = byEmail
+      ? admin
+          .from("tenants")
+          .select("id, auth_user_id, full_name, phone, email, email_verified, lifecycle_status")
+          .ilike("email", emailQuery)
+          .eq("lifecycle_status", "active")
+          .maybeSingle()
+      : admin
+          .from("tenants")
+          .select("id, auth_user_id, full_name, phone, email, email_verified, lifecycle_status")
+          .eq("phone", phoneQuery)
+          .eq("lifecycle_status", "active")
+          .maybeSingle();
+    const { data: tn } = await q;
+    if (tn && tn.auth_user_id) {
+      role = "tenant";
+      userId = tn.auth_user_id;
+      displayName = tn.full_name ?? "Tenant";
+      email = String(tn.email ?? "");
+      phone = String(tn.phone ?? "");
+      profileEmailVerified = Boolean(tn.email_verified);
+      lifecycleStatus = String(tn.lifecycle_status ?? "active");
+    }
+  }
+
+  if (userId) {
+    const { data: au } = await admin.auth.admin.getUserById(userId);
+    const authUser = au?.user;
+    if (authUser) {
+      return {
+        lockKey: `user:${userId}`,
+        userId,
+        role: String(authUser.app_metadata?.role ?? role),
+        displayName,
+        email: email || (isRealEmail(String(authUser.email ?? "")) ? String(authUser.email ?? "") : ""),
+        phone,
+        authEmail: String(authUser.email ?? ""),
+        emailConfirmedAt: authUser.email_confirmed_at ?? null,
+        profileEmailVerified,
+        isActive,
+        lifecycleStatus,
+      };
+    }
+  }
+
+  // Fallback for pre-onboarding users who signed up with email & password (no profile row yet)
+  if (byEmail) {
+    const { data: staleOrPendingId } = await admin.rpc("find_auth_user_id_by_email", { p_email: emailQuery }).catch(() => ({ data: null }));
+    let matchedAuthId = staleOrPendingId ? String(staleOrPendingId) : "";
+    if (!matchedAuthId) {
+      // Fallback list lookup with bounded filter if RPC is unavailable
+      const { data: usersPage } = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
+      const found = (usersPage?.users ?? []).find((u: { email?: string }) => normalizeEmail(u.email) === emailQuery);
+      if (found) matchedAuthId = found.id;
+    }
+    if (matchedAuthId) {
+      const { data: au } = await admin.auth.admin.getUserById(matchedAuthId);
+      const authUser = au?.user;
+      if (authUser) {
+        const metaRole = String(authUser.app_metadata?.role ?? "tenant");
+        if (!expectedRole || metaRole === expectedRole) {
+          return {
+            lockKey: `user:${authUser.id}`,
+            userId: authUser.id,
+            role: metaRole,
+            displayName: String(authUser.user_metadata?.full_name ?? authUser.email ?? "User"),
+            email: normalizeEmail(authUser.email),
+            phone: normalizePhone(authUser.user_metadata?.phone ?? ""),
+            authEmail: String(authUser.email ?? ""),
+            emailConfirmedAt: authUser.email_confirmed_at ?? null,
+            profileEmailVerified: Boolean(authUser.email_confirmed_at && isRealEmail(String(authUser.email ?? ""))),
+            isActive: true,
+            lifecycleStatus: "active",
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function formatDurationEn(secs: number): string {
+  if (secs >= 3600) {
+    const hrs = Math.ceil(secs / 3600);
+    return `${hrs} hour${hrs > 1 ? "s" : ""}`;
+  }
+  if (secs >= 60) {
+    const mins = Math.ceil(secs / 60);
+    return `${mins} minute${mins > 1 ? "s" : ""}`;
+  }
+  return `${secs} second${secs !== 1 ? "s" : ""}`;
+}
+
+function formatDurationHi(secs: number): string {
+  if (secs >= 3600) {
+    const hrs = Math.ceil(secs / 3600);
+    return `${hrs} घंटे`;
+  }
+  if (secs >= 60) {
+    const mins = Math.ceil(secs / 60);
+    return `${mins} मिनट`;
+  }
+  return `${secs} सेकंड`;
+}
+
+// deno-lint-ignore no-explicit-any
+async function checkLockout(admin: any, lockKey: string): Promise<Response | null> {
+  const { data: lock } = await admin.from("auth_lockouts").select("*").eq("identifier", lockKey).maybeSingle();
+  if (!lock) return null;
+
+  const nowMs = Date.now();
+  const lockedUntilMs = lock.locked_until ? new Date(lock.locked_until).getTime() : 0;
+  const remaining = Math.max(0, Math.ceil((lockedUntilMs - nowMs) / 1000));
+
+  if (lock.requires_admin_unlock) {
+    return json(
+      {
+        error: "Account locked for 24 hours after repeated failed attempts. Only Admin can remove this lock.",
+        error_hi: "लगातार गलत प्रयासों के कारण खाता 24 घंटे के लिए लॉक है। केवल एडमिन ही यह लॉक हटा सकता है।",
+        remaining_seconds: remaining,
+        requires_admin_unlock: true,
+        lock_stage: Number(lock.stage ?? 5),
+      },
+      429
+    );
+  }
+
+  if (remaining > 0) {
+    return json(
+      {
+        error: `Too many wrong attempts. Please wait ${formatDurationEn(remaining)} before trying again.`,
+        error_hi: `कई गलत प्रयास हुए हैं। कृपया दोबारा कोशिश करने से पहले ${formatDurationHi(remaining)} प्रतीक्षा करें।`,
+        remaining_seconds: remaining,
+        requires_admin_unlock: false,
+        lock_stage: Number(lock.stage ?? 1),
+      },
+      429
+    );
+  }
+
+  return null;
+}
+
+// deno-lint-ignore no-explicit-any
+async function recordLoginFailure(
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  lockKey: string,
+  target: LoginTarget | null,
+  rawIdentifier: string
+): Promise<Response> {
+  const { data: existing } = await admin.from("auth_lockouts").select("*").eq("identifier", lockKey).maybeSingle();
+  const prevFailures = Number(existing?.consecutive_failures ?? 0);
+  const nextFailures = prevFailures + 1;
+
+  // Stage ladder:
+  // 1-2 failures -> stage 0 (warn remaining attempts)
+  // 3 -> stage 1 (60s), 4 -> stage 2 (120s), 5 -> stage 3 (240s), 6 -> stage 4 (3600s), 7+ -> stage 5 (86400s + requires_admin_unlock)
+  let stage = 0;
+  if (nextFailures >= 3) {
+    stage = Math.min(5, nextFailures - 2);
+  }
+  const lockSeconds = LOCK_STAGE_SECONDS[stage] ?? 86400;
+  const requiresAdmin = stage >= 5;
+  const lockedUntil = lockSeconds > 0 ? new Date(Date.now() + lockSeconds * 1000).toISOString() : null;
+
+  await admin.from("auth_lockouts").upsert(
+    {
+      identifier: lockKey,
+      user_id: target?.userId ?? null,
+      role: target?.role ?? null,
+      display_name: target?.displayName ?? rawIdentifier.trim(),
+      email: target?.email || (rawIdentifier.includes("@") ? normalizeEmail(rawIdentifier) : null),
+      phone: target?.phone || (!rawIdentifier.includes("@") ? normalizePhone(rawIdentifier) : null),
+      consecutive_failures: nextFailures,
+      stage,
+      locked_until: lockedUntil,
+      requires_admin_unlock: requiresAdmin,
+      last_attempt_at: new Date().toISOString(),
+    },
+    { onConflict: "identifier" }
+  );
+
+  if (requiresAdmin) {
+    return json(
+      {
+        error: "Wrong password/PIN again. Account is now locked for 24 hours and only Admin can remove this lock.",
+        error_hi: "फिर से गलत पासवर्ड/पिन। खाता 24 घंटे के लिए लॉक हो गया है और अब केवल एडमिन ही इसे अनलॉक कर सकते हैं।",
+        remaining_seconds: lockSeconds,
+        requires_admin_unlock: true,
+        lock_stage: stage,
+        consecutive_failures: nextFailures,
+      },
+      429
+    );
+  }
+
+  if (lockSeconds > 0) {
+    return json(
+      {
+        error: `Incorrect password/PIN. Login locked for ${formatDurationEn(lockSeconds)}.`,
+        error_hi: `गलत पासवर्ड/पिन। लॉग इन ${formatDurationHi(lockSeconds)} के लिए लॉक है।`,
+        remaining_seconds: lockSeconds,
+        requires_admin_unlock: false,
+        lock_stage: stage,
+        consecutive_failures: nextFailures,
+      },
+      429
+    );
+  }
+
+  const attemptsLeft = 3 - nextFailures;
+  return json(
+    {
+      error: `Invalid login credentials. ${attemptsLeft} attempt${attemptsLeft > 1 ? "s" : ""} remaining before 1 minute lock.`,
+      error_hi: `गलत लॉग इन विवरण। 1 मिनट के लॉक से पहले ${attemptsLeft} प्रयास शेष हैं।`,
+      attempts_left: attemptsLeft,
+      consecutive_failures: nextFailures,
+    },
+    401
+  );
+}
+
+// deno-lint-ignore no-explicit-any
+async function clearLockout(admin: any, lockKey: string): Promise<void> {
+  if (!lockKey) return;
+  await admin.from("auth_lockouts").delete().eq("identifier", lockKey);
+}
+
+// deno-lint-ignore no-explicit-any
+async function syncProfileEmailVerified(admin: any, userId: string, role: string, email: string, verified: boolean): Promise<void> {
+  if (!userId) return;
+  const patch: Record<string, unknown> = { email_verified: verified };
+  if (isRealEmail(email)) patch.email = normalizeEmail(email);
+  if (role === "owner") {
+    await admin.from("owners").update(patch).eq("id", userId);
+  } else if (role === "admin") {
+    await admin.from("admins").update(patch).eq("id", userId);
+  } else if (role === "tenant") {
+    await admin.from("tenants").update(patch).eq("auth_user_id", userId);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -365,43 +720,88 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "login") {
-      const phone = normalizePhone(body.phone);
-      const pin = String(body.pin ?? "").trim();
+      const rawIdentifier = String(body.identifier ?? body.email ?? body.phone ?? "").trim();
+      const credential = String(body.credential ?? body.password ?? body.pin ?? "").trim();
+      const expectedRole = String(body.expected_role ?? "").trim();
 
-      if (!isValidPhone(phone)) {
+      if (!rawIdentifier) {
         return json(
           {
-            error: "Enter a valid 10-digit mobile number",
-            error_hi: "कृपया सही 10 अंकों का मोबाइल नंबर दर्ज करें",
-          },
-          400
-        );
-      }
-      if (!isValidPin(pin)) {
-        return json(
-          {
-            error: "PIN must be 4 digits",
-            error_hi: "पिन 4 अंकों का होना चाहिए",
+            error: "Enter your Email ID or 10-digit Mobile Number",
+            error_hi: "कृपया अपना ईमेल या 10 अंकों का मोबाइल नंबर दर्ज करें",
           },
           400
         );
       }
 
-      const email = phoneToEmail(phone);
-      const password = pinToPassword(pin);
+      const byEmail = rawIdentifier.includes("@");
+      if (byEmail && !isValidEmail(normalizeEmail(rawIdentifier))) {
+        return json(
+          {
+            error: "Enter a valid Email ID",
+            error_hi: "कृपया सही ईमेल पता दर्ज करें",
+          },
+          400
+        );
+      }
+      if (!byEmail && !isValidPhone(normalizePhone(rawIdentifier))) {
+        return json(
+          {
+            error: "Enter a valid Email ID or 10-digit mobile number",
+            error_hi: "कृपया सही ईमेल या 10 अंकों का मोबाइल नंबर दर्ज करें",
+          },
+          400
+        );
+      }
+      if (!credential) {
+        return json(
+          {
+            error: "Enter your password or 4-digit PIN",
+            error_hi: "कृपया पासवर्ड या 4 अंकों का पिन दर्ज करें",
+          },
+          400
+        );
+      }
 
-      const { data, error } = await pub.auth.signInWithPassword({ email, password });
+      const target = await resolveLoginTarget(admin, rawIdentifier, expectedRole);
+      const canonicalRawKey = byEmail
+        ? `raw:${normalizeEmail(rawIdentifier)}`
+        : `raw:${normalizePhone(rawIdentifier)}`;
+      const lockKey = target?.lockKey ?? canonicalRawKey;
+
+      const blockedResp = await checkLockout(admin, lockKey);
+      if (blockedResp) return blockedResp;
+
+      if (!target || !target.authEmail) {
+        return await recordLoginFailure(admin, lockKey, null, rawIdentifier);
+      }
+
+      const passwordToTry = isValidPin(credential) ? pinToPassword(credential) : credential;
+      const { data, error } = await pub.auth.signInWithPassword({
+        email: target.authEmail,
+        password: passwordToTry,
+      });
+
+      if (error && error.message.toLowerCase().includes("email not confirmed")) {
+        return json(
+          {
+            error: "Please verify your email address first. Check your inbox for the verification link or 6-digit code.",
+            error_hi: "कृपया पहले अपना ईमेल सत्यापित करें। सत्यापन लिंक या 6-अंकीय कोड के लिए अपना इनबॉक्स देखें।",
+            email_verification_pending: true,
+            email: target.email || target.authEmail,
+            role: target.role,
+          },
+          403
+        );
+      }
+
       if (error || !data.session || !data.user) {
-        return json(
-          {
-            error: "Wrong mobile number or 4-digit PIN",
-            error_hi: "गलत मोबाइल नंबर या 4-अंकीय पिन",
-          },
-          401
-        );
+        return await recordLoginFailure(admin, lockKey, target, rawIdentifier);
       }
 
-      const role = String(data.user.app_metadata?.role ?? "tenant");
+      await Promise.all([clearLockout(admin, lockKey), clearLockout(admin, canonicalRawKey)]);
+
+      const role = String(data.user.app_metadata?.role ?? target.role ?? "tenant");
       if (role === "owner") {
         const { data: ow } = await admin.from("owners").select("is_active").eq("id", data.user.id).maybeSingle();
         if (ow && ow.is_active === false) {
@@ -425,7 +825,24 @@ Deno.serve(async (req: Request) => {
           );
         }
       }
-      return json({ session: data.session, role });
+
+      const authEmail = String(data.user.email ?? "");
+      const realEmail = isRealEmail(target.email) ? target.email : isRealEmail(authEmail) ? normalizeEmail(authEmail) : "";
+      let emailVerified = false;
+      if (target.profileEmailVerified && realEmail) {
+        emailVerified = true;
+      } else if (Boolean(data.user.email_confirmed_at) && isRealEmail(authEmail)) {
+        emailVerified = true;
+        await syncProfileEmailVerified(admin, data.user.id, role, authEmail, true);
+      }
+
+      return json({
+        session: data.session,
+        role,
+        email_verified: emailVerified,
+        email: realEmail,
+        phone: target.phone,
+      });
     }
 
     if (action === "owner_provision_tenant_login") {
@@ -1307,6 +1724,725 @@ Deno.serve(async (req: Request) => {
         label,
         session: verified.session,
       });
+    }
+
+    if (action === "register_email_owner") {
+      const fullName = String(body.full_name ?? "").trim();
+      const phone = normalizePhone(body.phone);
+      const email = normalizeEmail(body.email);
+      const password = String(body.password ?? "");
+      const propertyName = String(body.property_name ?? "Rental Property").trim() || "Rental Property";
+      const propertyAddress = String(body.property_address ?? "").trim();
+      const lang = body.preferred_language === "hi" ? "hi" : "en";
+      const redirectTo = String(body.redirect_to ?? "").trim() || undefined;
+
+      if (!fullName) return json({ error: "Full name is required", error_hi: "पूरा नाम आवश्यक है" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number", error_hi: "सही 10 अंकों का मोबाइल नंबर दर्ज करें" }, 400);
+      if (!isRealEmail(email)) return json({ error: "Enter a valid Email ID", error_hi: "सही ईमेल पता दर्ज करें" }, 400);
+      if (!isValidPassword(password)) return json({ error: "Password must be at least 6 characters", error_hi: "पासवर्ड कम से कम 6 अक्षरों का होना चाहिए" }, 400);
+
+      if (await isPhoneUsedElsewhere(admin, phone)) {
+        return json({ error: "This mobile number is already registered. Please login.", error_hi: "यह मोबाइल नंबर पहले से पंजीकृत है। कृपया लॉग इन करें।" }, 409);
+      }
+      if (await isEmailUsedElsewhere(admin, email)) {
+        return json({ error: "This Email ID is already registered. Please login.", error_hi: "यह ईमेल पहले से पंजीकृत है। कृपया लॉग इन करें।" }, 409);
+      }
+
+      await cleanupStaleAuthUser(admin, email);
+
+      const { data: signUpData, error: signUpErr } = await pub.auth.signUp({
+        email,
+        password,
+        options: {
+          ...(redirectTo ? { emailRedirectTo: redirectTo } : {}),
+          data: { full_name: fullName, phone, role_choice: "owner" },
+        },
+      });
+      if (signUpErr || !signUpData.user) {
+        return json({ error: signUpErr?.message ?? "Could not register owner account" }, 400);
+      }
+
+      const newUserId = signUpData.user.id;
+      await admin.auth.admin.updateUserById(newUserId, {
+        app_metadata: { role: "owner" },
+      });
+
+      const { error: ownerErr } = await admin.from("owners").insert({
+        id: newUserId,
+        full_name: fullName,
+        phone,
+        email,
+        email_verified: false,
+        property_name: propertyName,
+        property_address: propertyAddress,
+        preferred_language: lang,
+        approval_status: "pending",
+      });
+      if (ownerErr) {
+        await admin.auth.admin.deleteUser(newUserId);
+        return json({ error: ownerErr.message }, 400);
+      }
+
+      // If Supabase Confirm Email setting happened to be off, force confirmation OTP anyway
+      if (signUpData.session) {
+        await admin.auth.admin.updateUserById(newUserId, { email_confirm: false });
+        await pub.auth.signInWithOtp({
+          email,
+          options: { shouldCreateUser: false, ...(redirectTo ? { emailRedirectTo: redirectTo } : {}) },
+        });
+      }
+
+      return json({
+        ok: true,
+        verification_required: true,
+        email,
+        role: "owner",
+        message: "Verification email sent! Click the link or enter the 6-digit code from your email.",
+        message_hi: "सत्यापन ईमेल भेजा गया है! अपने ईमेल में दिए लिंक पर क्लिक करें या 6-अंकीय कोड दर्ज करें।",
+      });
+    }
+
+    if (action === "register_email_tenant") {
+      const fullName = String(body.full_name ?? "").trim();
+      const phone = normalizePhone(body.phone);
+      const email = normalizeEmail(body.email);
+      const password = String(body.password ?? "");
+      const ownerCode = String(body.owner_code ?? "").trim().toUpperCase();
+      const redirectTo = String(body.redirect_to ?? "").trim() || undefined;
+
+      if (!fullName) return json({ error: "Full name is required", error_hi: "पूरा नाम आवश्यक है" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number", error_hi: "सही 10 अंकों का मोबाइल नंबर दर्ज करें" }, 400);
+      if (!isRealEmail(email)) return json({ error: "Enter a valid Email ID", error_hi: "सही ईमेल पता दर्ज करें" }, 400);
+      if (!isValidPassword(password)) return json({ error: "Password must be at least 6 characters", error_hi: "पासवर्ड कम से कम 6 अक्षरों का होना चाहिए" }, 400);
+
+      let targetOwner: { id: string; owner_code: string } | null = null;
+      if (ownerCode) {
+        const { data } = await admin
+          .from("owners")
+          .select("id, owner_code")
+          .eq("owner_code", ownerCode)
+          .eq("approval_status", "approved")
+          .eq("is_active", true)
+          .maybeSingle();
+        targetOwner = data;
+      } else {
+        const { data } = await admin
+          .from("owners")
+          .select("id, owner_code")
+          .eq("approval_status", "approved")
+          .eq("is_active", true)
+          .order("created_at", { ascending: true })
+          .limit(2);
+        if (data && data.length === 1) {
+          targetOwner = data[0];
+        } else if (data && data.length > 1) {
+          return json({ error: "Please select your Owner ID (e.g. OWN-1001)", error_hi: "कृपया अपना मकान मालिक आईडी चुनें" }, 400);
+        }
+      }
+      if (!targetOwner) {
+        return json(
+          {
+            error: "Approved owner not found. Please confirm the Owner ID with your property owner.",
+            error_hi: "मंज़ूर मकान मालिक नहीं मिला। कृपया मकान मालिक से आईडी की पुष्टि करें।",
+          },
+          404
+        );
+      }
+
+      if (await isPhoneUsedElsewhere(admin, phone)) {
+        return json({ error: "This mobile number is already registered. Please login.", error_hi: "यह मोबाइल नंबर पहले से पंजीकृत है। कृपया लॉग इन करें।" }, 409);
+      }
+      if (await isEmailUsedElsewhere(admin, email)) {
+        return json({ error: "This Email ID is already registered. Please login.", error_hi: "यह ईमेल पहले से पंजीकृत है। कृपया लॉग इन करें।" }, 409);
+      }
+
+      await cleanupStaleAuthUser(admin, email);
+
+      const { data: signUpData, error: signUpErr } = await pub.auth.signUp({
+        email,
+        password,
+        options: {
+          ...(redirectTo ? { emailRedirectTo: redirectTo } : {}),
+          data: {
+            full_name: fullName,
+            phone,
+            owner_id: targetOwner.id,
+            owner_code: targetOwner.owner_code,
+            role_choice: "tenant",
+          },
+        },
+      });
+      if (signUpErr || !signUpData.user) {
+        return json({ error: signUpErr?.message ?? "Could not register tenant account" }, 400);
+      }
+
+      const newUserId = signUpData.user.id;
+      await admin.auth.admin.updateUserById(newUserId, {
+        app_metadata: { role: "tenant" },
+      });
+
+      if (signUpData.session) {
+        await admin.auth.admin.updateUserById(newUserId, { email_confirm: false });
+        await pub.auth.signInWithOtp({
+          email,
+          options: { shouldCreateUser: false, ...(redirectTo ? { emailRedirectTo: redirectTo } : {}) },
+        });
+      }
+
+      return json({
+        ok: true,
+        verification_required: true,
+        email,
+        role: "tenant",
+        owner_id: targetOwner.id,
+        owner_code: targetOwner.owner_code,
+        message: "Verification email sent! Click the link or enter the 6-digit code from your email.",
+        message_hi: "सत्यापन ईमेल भेजा गया है! अपने ईमेल में दिए लिंक पर क्लिक करें या 6-अंकीय कोड दर्ज करें।",
+      });
+    }
+
+    if (action === "old_user_register_email") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+
+      const uid = userRes.user.id;
+      const role = String(userRes.user.app_metadata?.role ?? "tenant");
+      const email = normalizeEmail(body.email);
+      const newPassword = String(body.new_password ?? "");
+      const redirectTo = String(body.redirect_to ?? "").trim() || undefined;
+
+      if (!isRealEmail(email)) {
+        return json({ error: "Enter a valid Email ID", error_hi: "कृपया सही ईमेल पता दर्ज करें" }, 400);
+      }
+      if (newPassword && !isValidPassword(newPassword)) {
+        return json({ error: "New password must be at least 6 characters", error_hi: "नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए" }, 400);
+      }
+
+      // Exclude current user record when checking duplicate email
+      let exOwner = "";
+      let exTenant = "";
+      let exAdmin = "";
+      if (role === "owner") exOwner = uid;
+      else if (role === "admin") exAdmin = uid;
+      else {
+        const { data: tn } = await admin.from("tenants").select("id").eq("auth_user_id", uid).eq("lifecycle_status", "active").maybeSingle();
+        if (tn) exTenant = tn.id;
+      }
+
+      if (await isEmailUsedElsewhere(admin, email, exOwner, exTenant, exAdmin)) {
+        return json({ error: "This Email ID is already registered with another account.", error_hi: "यह ईमेल पहले से किसी अन्य खाते से जुड़ा है।" }, 409);
+      }
+
+      await cleanupStaleAuthUser(admin, email);
+
+      const updPayload: Record<string, unknown> = { email, email_confirm: true };
+      if (newPassword) updPayload.password = newPassword;
+
+      const { error: updErr } = await admin.auth.admin.updateUserById(uid, updPayload);
+      if (updErr) return json({ error: updErr.message }, 400);
+
+      await syncProfileEmailVerified(admin, uid, role, email, false);
+
+      const { error: otpErr } = await pub.auth.signInWithOtp({
+        email,
+        options: { shouldCreateUser: false, ...(redirectTo ? { emailRedirectTo: redirectTo } : {}) },
+      });
+      if (otpErr) {
+        return json({ error: otpErr.message }, 400);
+      }
+
+      return json({
+        ok: true,
+        email,
+        message: "Verification email sent! Enter the 6-digit code or click the link in your inbox.",
+        message_hi: "सत्यापन ईमेल भेजा गया है! अपने इनबॉक्स में आया 6-अंकीय कोड दर्ज करें या लिंक पर क्लिक करें।",
+      });
+    }
+
+    if (action === "resend_verification_email") {
+      const email = normalizeEmail(body.email);
+      const redirectTo = String(body.redirect_to ?? "").trim() || undefined;
+      if (!isRealEmail(email)) return json({ error: "Valid email is required" }, 400);
+
+      const target = await resolveLoginTarget(admin, email);
+      if (!target) {
+        return json({ error: "Account not found for this email" }, 404);
+      }
+
+      if (!target.emailConfirmedAt) {
+        const { error: rErr } = await pub.auth.resend({
+          type: "signup",
+          email,
+          options: redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+        });
+        if (rErr) return json({ error: rErr.message }, 400);
+      } else {
+        const { error: oErr } = await pub.auth.signInWithOtp({
+          email,
+          options: { shouldCreateUser: false, ...(redirectTo ? { emailRedirectTo: redirectTo } : {}) },
+        });
+        if (oErr) return json({ error: oErr.message }, 400);
+      }
+
+      return json({
+        ok: true,
+        email,
+        message: "Verification email resent!",
+        message_hi: "सत्यापन ईमेल दोबारा भेजा गया है!",
+      });
+    }
+
+    if (action === "verify_email_otp") {
+      const email = normalizeEmail(body.email);
+      const otp = String(body.otp ?? body.token ?? "").trim();
+      if (!isRealEmail(email)) return json({ error: "Valid email is required" }, 400);
+      if (!otp) return json({ error: "Verification code is required", error_hi: "सत्यापन कोड आवश्यक है" }, 400);
+
+      let verifiedData = null as { session: unknown; user: { id: string; email?: string; app_metadata?: Record<string, unknown> } } | null;
+      const { data: s1, error: e1 } = await pub.auth.verifyOtp({ email, token: otp, type: "signup" });
+      if (!e1 && s1?.session && s1?.user) {
+        verifiedData = s1 as unknown as typeof verifiedData;
+      } else {
+        const { data: s2, error: e2 } = await pub.auth.verifyOtp({ email, token: otp, type: "email" });
+        if (!e2 && s2?.session && s2?.user) {
+          verifiedData = s2 as unknown as typeof verifiedData;
+        } else {
+          return json(
+            {
+              error: e2?.message ?? e1?.message ?? "Invalid or expired verification code",
+              error_hi: "अमान्य या समाप्त सत्यापन कोड। कृपया नया कोड भेजें।",
+            },
+            400
+          );
+        }
+      }
+
+      const vUser = verifiedData.user;
+      const role = String(vUser.app_metadata?.role ?? "tenant");
+      await admin.auth.admin.updateUserById(vUser.id, { email_confirm: true });
+      await syncProfileEmailVerified(admin, vUser.id, role, email, true);
+      await clearLockout(admin, `user:${vUser.id}`);
+
+      return json({
+        ok: true,
+        session: verifiedData.session,
+        role,
+        email,
+        email_verified: true,
+      });
+    }
+
+    if (action === "check_email_status") {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+      if (!token) return json({ error: "Missing authorization token" }, 401);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+      if (userErr || !userRes.user) return json({ error: "Invalid session" }, 401);
+
+      const uid = userRes.user.id;
+      const role = String(userRes.user.app_metadata?.role ?? "tenant");
+      let verified = false;
+      let email = String(userRes.user.email ?? "");
+
+      if (role === "owner") {
+        const { data: ow } = await admin.from("owners").select("email, email_verified").eq("id", uid).maybeSingle();
+        if (ow) {
+          verified = Boolean(ow.email_verified && isRealEmail(String(ow.email ?? "")));
+          if (ow.email) email = String(ow.email);
+        }
+      } else if (role === "admin") {
+        const { data: adm } = await admin.from("admins").select("email, email_verified").eq("id", uid).maybeSingle();
+        if (adm) {
+          verified = Boolean(adm.email_verified && isRealEmail(String(adm.email ?? "")));
+          if (adm.email) email = String(adm.email);
+        }
+      } else {
+        const { data: tn } = await admin.from("tenants").select("email, email_verified").eq("auth_user_id", uid).eq("lifecycle_status", "active").maybeSingle();
+        if (tn) {
+          verified = Boolean(tn.email_verified && isRealEmail(String(tn.email ?? "")));
+          if (tn.email) email = String(tn.email);
+        } else {
+          verified = Boolean(userRes.user.email_confirmed_at && isRealEmail(email));
+        }
+      }
+
+      return json({
+        ok: true,
+        role,
+        email: isRealEmail(email) ? normalizeEmail(email) : "",
+        email_verified: verified,
+      });
+    }
+
+    if (action === "oauth_resolve") {
+      const accessToken = String(body.access_token ?? "").trim();
+      if (!accessToken) return json({ error: "access_token is required" }, 400);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(accessToken);
+      if (userErr || !userRes.user) return json({ error: "Invalid Google session" }, 401);
+
+      const gUser = userRes.user;
+      const gEmail = normalizeEmail(gUser.email);
+      const gName = String(gUser.user_metadata?.full_name ?? gUser.user_metadata?.name ?? "").trim();
+
+      // 1) Check by matching auth ID first
+      const [{ data: admById }, { data: owById }, { data: tnById }] = await Promise.all([
+        admin.from("admins").select("id, email").eq("id", gUser.id).maybeSingle(),
+        admin.from("owners").select("id, email, is_active").eq("id", gUser.id).maybeSingle(),
+        admin.from("tenants").select("id, email, lifecycle_status").eq("auth_user_id", gUser.id).eq("lifecycle_status", "active").maybeSingle(),
+      ]);
+
+      if (admById) {
+        await syncProfileEmailVerified(admin, admById.id, "admin", gEmail, true);
+        await clearLockout(admin, `user:${admById.id}`);
+        return json({ status: "authenticated", role: "admin", email: gEmail, email_verified: true });
+      }
+      if (owById) {
+        if (owById.is_active === false) {
+          return json({ error: "Account is currently inactive. Contact Admin.", error_hi: "आपका खाता निष्क्रिय कर दिया गया है।" }, 403);
+        }
+        await syncProfileEmailVerified(admin, owById.id, "owner", gEmail, true);
+        await clearLockout(admin, `user:${owById.id}`);
+        return json({ status: "authenticated", role: "owner", email: gEmail, email_verified: true });
+      }
+      if (tnById) {
+        await syncProfileEmailVerified(admin, gUser.id, "tenant", gEmail, true);
+        await clearLockout(admin, `user:${gUser.id}`);
+        return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true });
+      }
+
+      // 2) Check by verified email across admins -> owners -> active tenants
+      if (isRealEmail(gEmail)) {
+        const [{ data: admByEm }, { data: owByEm }, { data: tnByEm }] = await Promise.all([
+          admin.from("admins").select("id, email").ilike("email", gEmail).maybeSingle(),
+          admin.from("owners").select("id, email, is_active").ilike("email", gEmail).maybeSingle(),
+          admin.from("tenants").select("id, auth_user_id, email").ilike("email", gEmail).eq("lifecycle_status", "active").maybeSingle(),
+        ]);
+
+        let linkedUid = "";
+        let linkedRole = "";
+        if (admByEm) {
+          linkedUid = admByEm.id;
+          linkedRole = "admin";
+        } else if (owByEm) {
+          if (owByEm.is_active === false) {
+            return json({ error: "Account is currently inactive. Contact Admin.", error_hi: "आपका खाता निष्क्रिय कर दिया गया है।" }, 403);
+          }
+          linkedUid = owByEm.id;
+          linkedRole = "owner";
+        } else if (tnByEm) {
+          linkedRole = "tenant";
+          if (tnByEm.auth_user_id) {
+            linkedUid = tnByEm.auth_user_id;
+          } else {
+            // Unlinked owner-added tenant with matching email -> attach to this Google auth user
+            await admin.auth.admin.updateUserById(gUser.id, { app_metadata: { role: "tenant" } });
+            await admin.from("tenants").update({ auth_user_id: gUser.id, email: gEmail, email_verified: true }).eq("id", tnByEm.id);
+            const { data: linkData } = await admin.auth.admin.generateLink({ type: "magiclink", email: gEmail });
+            if (linkData?.properties?.hashed_token) {
+              const { data: ver } = await pub.auth.verifyOtp({ token_hash: linkData.properties.hashed_token, type: "email" });
+              if (ver?.session) {
+                return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true, session: ver.session });
+              }
+            }
+            return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true });
+          }
+        }
+
+        if (linkedUid && linkedRole) {
+          // Issue session for the canonical profile user
+          const { data: lu } = await admin.auth.admin.getUserById(linkedUid);
+          const targetEmail = String(lu?.user?.email ?? gEmail);
+          await syncProfileEmailVerified(admin, linkedUid, linkedRole, gEmail, true);
+          await clearLockout(admin, `user:${linkedUid}`);
+
+          const { data: linkData, error: linkErr } = await admin.auth.admin.generateLink({
+            type: "magiclink",
+            email: targetEmail,
+          });
+          if (linkErr || !linkData?.properties?.hashed_token) {
+            return json({ error: linkErr?.message ?? "Could not issue session" }, 500);
+          }
+          const { data: ver, error: verErr } = await pub.auth.verifyOtp({
+            token_hash: linkData.properties.hashed_token,
+            type: "email",
+          });
+          if (verErr || !ver?.session) {
+            return json({ error: verErr?.message ?? "Session verify failed" }, 500);
+          }
+          // Clean up duplicate freshly-created OAuth auth user if different
+          if (linkedUid !== gUser.id) {
+            await admin.auth.admin.deleteUser(gUser.id);
+          }
+          return json({
+            status: "authenticated",
+            role: linkedRole,
+            email: gEmail,
+            email_verified: true,
+            session: ver.session,
+          });
+        }
+      }
+
+      // 3) If pre-registered tenant role exists in metadata (e.g. second login after complete-google)
+      if (gUser.app_metadata?.role === "tenant" && gUser.user_metadata?.owner_id) {
+        await clearLockout(admin, `user:${gUser.id}`);
+        return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true });
+      }
+
+      return json({
+        status: "needs_registration",
+        auth_user_id: gUser.id,
+        email: gEmail,
+        full_name: gName,
+      });
+    }
+
+    if (action === "oauth_complete_registration") {
+      const accessToken = String(body.access_token ?? "").trim();
+      const roleChoice = String(body.role_choice ?? "tenant").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const phone = normalizePhone(body.phone);
+      const ownerCode = String(body.owner_code ?? "").trim().toUpperCase();
+      const propertyName = String(body.property_name ?? "Rental Property").trim() || "Rental Property";
+      const propertyAddress = String(body.property_address ?? "").trim();
+      const lang = body.preferred_language === "hi" ? "hi" : "en";
+
+      if (!accessToken) return json({ error: "Missing OAuth token" }, 401);
+      if (!["tenant", "owner"].includes(roleChoice)) return json({ error: "role_choice must be tenant or owner" }, 400);
+      if (!fullName) return json({ error: "Full name is required", error_hi: "पूरा नाम आवश्यक है" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number", error_hi: "सही 10 अंकों का मोबाइल नंबर दर्ज करें" }, 400);
+
+      const { data: userRes, error: userErr } = await admin.auth.getUser(accessToken);
+      if (userErr || !userRes.user) return json({ error: "Invalid Google session" }, 401);
+      const gUser = userRes.user;
+      const gEmail = normalizeEmail(gUser.email);
+
+      if (await isPhoneUsedElsewhere(admin, phone, gUser.id)) {
+        return json({ error: "This mobile number is already registered with another account.", error_hi: "यह मोबाइल नंबर पहले से किसी अन्य खाते से जुड़ा है।" }, 409);
+      }
+
+      if (roleChoice === "owner") {
+        const { data: exists } = await admin.from("owners").select("id").eq("id", gUser.id).maybeSingle();
+        if (exists) return json({ error: "Owner account already exists" }, 409);
+
+        await admin.auth.admin.updateUserById(gUser.id, {
+          app_metadata: { role: "owner" },
+          user_metadata: { ...gUser.user_metadata, full_name: fullName, phone },
+          email_confirm: true,
+        });
+
+        const { data: owRow, error: owErr } = await admin
+          .from("owners")
+          .insert({
+            id: gUser.id,
+            full_name: fullName,
+            phone,
+            email: gEmail || null,
+            email_verified: true,
+            property_name: propertyName,
+            property_address: propertyAddress,
+            preferred_language: lang,
+            approval_status: "pending",
+          })
+          .select("*")
+          .single();
+        if (owErr) return json({ error: owErr.message }, 400);
+
+        const { data: linkData } = await admin.auth.admin.generateLink({ type: "magiclink", email: gEmail });
+        let freshSession = null;
+        if (linkData?.properties?.hashed_token) {
+          const { data: ver } = await pub.auth.verifyOtp({ token_hash: linkData.properties.hashed_token, type: "email" });
+          freshSession = ver?.session ?? null;
+        }
+        return json({ ok: true, role: "owner", email: gEmail, email_verified: true, owner: owRow, session: freshSession });
+      } else {
+        let targetOwner: { id: string; owner_code: string } | null = null;
+        if (ownerCode) {
+          const { data } = await admin
+            .from("owners")
+            .select("id, owner_code")
+            .eq("owner_code", ownerCode)
+            .eq("approval_status", "approved")
+            .eq("is_active", true)
+            .maybeSingle();
+          targetOwner = data;
+        } else {
+          const { data } = await admin
+            .from("owners")
+            .select("id, owner_code")
+            .eq("approval_status", "approved")
+            .eq("is_active", true)
+            .order("created_at", { ascending: true })
+            .limit(2);
+          if (data && data.length === 1) targetOwner = data[0];
+          else if (data && data.length > 1) return json({ error: "Please select your Owner ID (e.g. OWN-1001)" }, 400);
+        }
+        if (!targetOwner) {
+          return json({ error: "Approved owner not found. Ask the property owner for their ID." }, 404);
+        }
+
+        await admin.auth.admin.updateUserById(gUser.id, {
+          app_metadata: { role: "tenant" },
+          user_metadata: { ...gUser.user_metadata, full_name: fullName, phone, owner_id: targetOwner.id, owner_code: targetOwner.owner_code },
+          email_confirm: true,
+        });
+
+        const { data: linkData } = await admin.auth.admin.generateLink({ type: "magiclink", email: gEmail });
+        let freshSession = null;
+        if (linkData?.properties?.hashed_token) {
+          const { data: ver } = await pub.auth.verifyOtp({ token_hash: linkData.properties.hashed_token, type: "email" });
+          freshSession = ver?.session ?? null;
+        }
+        return json({
+          ok: true,
+          role: "tenant",
+          email: gEmail,
+          email_verified: true,
+          owner_id: targetOwner.id,
+          owner_code: targetOwner.owner_code,
+          session: freshSession,
+        });
+      }
+    }
+
+    if (action === "oauth_link_old_user") {
+      const oldToken = String(body.old_access_token ?? "").trim();
+      const googleToken = String(body.google_access_token ?? "").trim();
+      if (!oldToken || !googleToken) {
+        return json({ error: "Both current session and Google session tokens are required" }, 400);
+      }
+
+      const [{ data: oldRes, error: oldErr }, { data: gRes, error: gErr }] = await Promise.all([
+        admin.auth.getUser(oldToken),
+        admin.auth.getUser(googleToken),
+      ]);
+      if (oldErr || !oldRes.user) return json({ error: "Current session expired. Please login again." }, 401);
+      if (gErr || !gRes.user) return json({ error: "Invalid Google session" }, 401);
+
+      const oldUser = oldRes.user;
+      const gUser = gRes.user;
+      const gEmail = normalizeEmail(gUser.email);
+      const role = String(oldUser.app_metadata?.role ?? "tenant");
+
+      if (!isRealEmail(gEmail)) return json({ error: "Google account did not provide a valid email" }, 400);
+
+      let exOwner = "";
+      let exTenant = "";
+      let exAdmin = "";
+      if (role === "owner") exOwner = oldUser.id;
+      else if (role === "admin") exAdmin = oldUser.id;
+      else {
+        const { data: tn } = await admin.from("tenants").select("id").eq("auth_user_id", oldUser.id).eq("lifecycle_status", "active").maybeSingle();
+        if (tn) exTenant = tn.id;
+      }
+
+      if (await isEmailUsedElsewhere(admin, gEmail, exOwner, exTenant, exAdmin)) {
+        if (gUser.id !== oldUser.id) {
+          const [{ data: o2 }, { data: t2 }, { data: a2 }] = await Promise.all([
+            admin.from("owners").select("id").eq("id", gUser.id).maybeSingle(),
+            admin.from("tenants").select("id").eq("auth_user_id", gUser.id).maybeSingle(),
+            admin.from("admins").select("id").eq("id", gUser.id).maybeSingle(),
+          ]);
+          if (!o2 && !t2 && !a2) await admin.auth.admin.deleteUser(gUser.id);
+        }
+        return json({ error: "This Google Email ID is already linked to another account.", error_hi: "यह गूगल ईमेल पहले से किसी अन्य खाते से जुड़ा है।" }, 409);
+      }
+
+      // Remove fresh duplicate Google auth user first so auth.users email becomes available
+      if (gUser.id !== oldUser.id) {
+        const [{ data: o2 }, { data: t2 }, { data: a2 }] = await Promise.all([
+          admin.from("owners").select("id").eq("id", gUser.id).maybeSingle(),
+          admin.from("tenants").select("id").eq("auth_user_id", gUser.id).maybeSingle(),
+          admin.from("admins").select("id").eq("id", gUser.id).maybeSingle(),
+        ]);
+        if (o2 || t2 || a2) {
+          return json({ error: "This Google account already belongs to another registered user." }, 409);
+        }
+        await admin.auth.admin.deleteUser(gUser.id);
+      }
+
+      const { error: updErr } = await admin.auth.admin.updateUserById(oldUser.id, {
+        email: gEmail,
+        email_confirm: true,
+      });
+      if (updErr) return json({ error: updErr.message }, 400);
+
+      await syncProfileEmailVerified(admin, oldUser.id, role, gEmail, true);
+      await clearLockout(admin, `user:${oldUser.id}`);
+
+      const { data: linkData } = await admin.auth.admin.generateLink({ type: "magiclink", email: gEmail });
+      let freshSession = null;
+      if (linkData?.properties?.hashed_token) {
+        const { data: ver } = await pub.auth.verifyOtp({ token_hash: linkData.properties.hashed_token, type: "email" });
+        freshSession = ver?.session ?? null;
+      }
+
+      return json({
+        ok: true,
+        role,
+        email: gEmail,
+        email_verified: true,
+        session: freshSession,
+      });
+    }
+
+    if (action === "admin_unlock_account") {
+      const guard = await requireAdminCaller(admin, req);
+      if (!guard.ok) return guard.resp;
+
+      const identifier = String(body.identifier ?? "").trim();
+      if (!identifier) return json({ error: "identifier is required" }, 400);
+
+      const { error: delErr } = await admin
+        .from("auth_lockouts")
+        .update({
+          consecutive_failures: 0,
+          stage: 0,
+          locked_until: null,
+          requires_admin_unlock: false,
+          unlocked_at: new Date().toISOString(),
+          unlocked_by: guard.userId,
+        })
+        .eq("identifier", identifier);
+      if (delErr) return json({ error: delErr.message }, 400);
+
+      return json({ ok: true, identifier });
+    }
+
+    if (action === "oauth_handoff_save") {
+      const handoffId = String(body.handoff_id ?? "").trim();
+      const payload = body.payload;
+      if (!/^[a-f0-9-]{20,64}$/i.test(handoffId) || !payload || typeof payload !== "object") {
+        return json({ error: "Invalid handoff payload" }, 400);
+      }
+      await admin.from("oauth_handoffs").delete().lt("expires_at", new Date().toISOString());
+      const { error: insErr } = await admin.from("oauth_handoffs").upsert({
+        id: handoffId,
+        payload,
+        expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      });
+      if (insErr) return json({ error: insErr.message }, 400);
+      return json({ ok: true });
+    }
+
+    if (action === "oauth_handoff_pop") {
+      const handoffId = String(body.handoff_id ?? "").trim();
+      if (!/^[a-f0-9-]{20,64}$/i.test(handoffId)) {
+        return json({ ready: false });
+      }
+      const { data: row } = await admin.from("oauth_handoffs").select("*").eq("id", handoffId).maybeSingle();
+      if (!row) return json({ ready: false });
+      await admin.from("oauth_handoffs").delete().eq("id", handoffId);
+      if (new Date(row.expires_at).getTime() < Date.now()) {
+        return json({ ready: false, expired: true });
+      }
+      return json({ ready: true, payload: row.payload });
     }
 
     return json({ error: `Unknown action: ${action}` }, 400);

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card" style="max-width:540px;margin:0 auto;">
+  <h2 class="card-title">{{ t('google_complete_title') }}</h2>
+  <p class="muted">{{ t('google_complete_sub') }}</p>
+
+  <div class="alert alert-info" style="font-size:14px;">
+    Google Email: <strong>{{ onboard.email }}</strong>
+  </div>
+
+  <form method="post" action="/auth/complete-google">
+    <div class="form-group">
+      <label for="google_role_choice">{{ 'खाता प्रकार चुनें' if lang == 'hi' else 'I am registering as' }} *</label>
+      <select id="google_role_choice" name="role_choice" required>
+        <option value="tenant">{{ 'किरायेदार (Tenant)' if lang == 'hi' else 'Tenant' }}</option>
+        <option value="owner">{{ 'मकान मालिक (Property Owner)' if lang == 'hi' else 'Property Owner' }}</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label for="g_full_name">{{ t('full_name') }} *</label>
+      <input id="g_full_name" name="full_name" type="text" value="{{ onboard.full_name }}" required>
+    </div>
+
+    <div class="form-group">
+      <label for="g_phone">{{ t('mobile_number') }} *</label>
+      <input id="g_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+    </div>
+
+    <div id="google-tenant-fields">
+      {% if owners %}
+      <div class="form-group">
+        <label for="g_owner_code">{{ t('owner_id_label') }} *</label>
+        <select id="g_owner_code" name="owner_code">
+          {% for ow in owners %}
+          <option value="{{ ow.owner_code }}">{{ ow.owner_code }} — {{ ow.full_name }} ({{ ow.property_name }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% else %}
+      <div class="alert alert-warn" style="font-size:13px;">
+        {{ 'कोई मंज़ूर मालिक उपलब्ध नहीं है — आप मकान मालिक के रूप में रजिस्टर कर सकते हैं।' if lang == 'hi' else 'No approved owners found yet. Select Property Owner above to register a property.' }}
+      </div>
+      {% endif %}
+    </div>
+
+    <div id="google-owner-fields" style="display:none;">
+      <div class="form-group">
+        <label for="g_prop_name">{{ t('property_name') }} *</label>
+        <input id="g_prop_name" name="property_name" type="text" placeholder="{{ 'जैसे: शांति निवास' if lang == 'hi' else 'e.g. Shanti Niwas' }}">
+      </div>
+      <div class="form-group">
+        <label for="g_prop_addr">{{ t('property_address') }}</label>
+        <input id="g_prop_addr" name="property_address" type="text" placeholder="{{ 'पूरा पता' if lang == 'hi' else 'Full address' }}">
+      </div>
+    </div>
+
+    <button type="submit" class="btn btn-primary btn-block">{{ 'पंजीकरण पूरा करें' if lang == 'hi' else 'Complete Registration' }}</button>
+  </form>
+</div>
+
+{% endblock %}

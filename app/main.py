@@ -1,28 +1,35 @@
 """KirayaSetu: FastAPI + Jinja2 bilingual (English & Hindi) Tenant & Rent Management app."""
 
 import asyncio
+import base64
 from datetime import date, datetime, timezone
+import hashlib
 import math
 from pathlib import Path
+import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
+import urllib.parse
 import uuid
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from app.config import get_settings
 from app.dependencies import (
     FLASH_COOKIE,
     LANG_COOKIE,
+    LOCKOUT_COOKIE,
     SESSION_COOKIE,
     CurrentUser,
     can_edit_payment,
     clear_admin_backup_cookie,
     clear_session_cookies,
     current_billing_month,
+    decode_signed_cookie,
     encode_signed_cookie,
     format_inr,
     get_admin_backup,
@@ -31,13 +38,18 @@ from app.dependencies import (
     normalize_phone,
     payment_seconds_remaining,
     pop_flash,
+    pop_lockout,
     set_admin_backup_cookie,
     set_flash,
+    set_lockout,
     set_session_cookies,
 )
 from app.i18n import get_lang, id_type_label, payment_method_label, t
 from app.image_utils import process_id_upload
 from app.supabase_client import SupabaseError, db
+
+PKCE_COOKIE = "ks_oauth_pkce"
+GOOGLE_ONBOARD_COOKIE = "ks_google_onboard"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 app = FastAPI(title="KirayaSetu", docs_url=None, redoc_url=None, openapi_url=None)
@@ -53,9 +65,16 @@ async def safe_unhandled_exception_handler(request: Request, _exc: Exception) ->
 
 
 @app.middleware("http")
-async def static_no_cache_middleware(request: Request, call_next):
+async def request_guard_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith(("/owner", "/tenant", "/admin")) and path != "/admin/stop-impersonate":
+        if not get_admin_backup(request):
+            user = await get_current_user(request)
+            if user and not user.email_verified:
+                return RedirectResponse(url="/verify-email", status_code=303)
+
     response = await call_next(request)
-    if request.url.path.startswith("/static/"):
+    if path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
@@ -81,6 +100,7 @@ def render(
         "payment_method_label": lambda code: payment_method_label(code, lang),
         "format_inr": format_inr,
         "flash": pop_flash(request, lang),
+        "lockout": pop_lockout(request),
         "page_title": "",
         "active_nav": "",
         "nav_badge": 0,
@@ -96,8 +116,16 @@ def render(
     response = templates.TemplateResponse(request=request, name=template_name, context=ctx, status_code=status_code)
     if request.cookies.get(FLASH_COOKIE):
         response.delete_cookie(FLASH_COOKIE, path="/")
+    if request.cookies.get(LOCKOUT_COOKIE):
+        response.delete_cookie(LOCKOUT_COOKIE, path="/")
     if user and user.refreshed_session:
-        set_session_cookies(response, user.refreshed_session, user.role)
+        set_session_cookies(
+            response,
+            user.refreshed_session,
+            user.role,
+            email=user.email,
+            email_verified=user.email_verified,
+        )
     return response
 
 
@@ -111,7 +139,13 @@ def redirect_with_flash(
     resp = RedirectResponse(url=url, status_code=303)
     set_flash(resp, kind, msg_en, msg_hi or msg_en)
     if user and user.refreshed_session:
-        set_session_cookies(resp, user.refreshed_session, user.role)
+        set_session_cookies(
+            resp,
+            user.refreshed_session,
+            user.role,
+            email=user.email,
+            email_verified=user.email_verified,
+        )
     return resp
 
 
@@ -261,6 +295,8 @@ _LOGIN_OWNERS_CACHE: Dict[str, Any] = {"ts": 0.0, "owners": []}
 async def login_page(request: Request):
     user = await get_current_user(request)
     if user:
+        if not user.email_verified:
+            return RedirectResponse(url="/verify-email", status_code=303)
         if user.role == "admin":
             return RedirectResponse(url="/admin", status_code=303)
         return RedirectResponse(url="/owner" if user.role == "owner" else "/tenant", status_code=303)
@@ -286,6 +322,29 @@ async def login_page(request: Request):
     )
 
 
+def _public_base_url(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    if host:
+        return f"{proto}://{host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+def _role_home(role: str) -> str:
+    if role == "admin":
+        return "/admin"
+    if role == "owner":
+        return "/owner"
+    return "/tenant"
+
+
+def _generate_pkce_pair() -> Tuple[str, str]:
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
 @app.get("/register-owner", response_class=HTMLResponse)
 async def register_owner_page(request: Request):
     user = await get_current_user(request)
@@ -300,35 +359,39 @@ async def register_owner(
     request: Request,
     full_name: str = Form(...),
     phone: str = Form(...),
-    pin: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
     property_name: str = Form("Rental Property"),
     property_address: str = Form(""),
 ):
     lang = get_request_lang(request)
+    redirect_to = f"{_public_base_url(request)}/auth/callback"
+    clean_email = email.strip().lower()
     try:
         res = await db.invoke_function(
             "auth-pin",
             {
-                "action": "register_owner",
+                "action": "register_email_owner",
                 "full_name": full_name.strip(),
                 "phone": normalize_phone(phone),
-                "pin": pin.strip(),
+                "email": clean_email,
+                "password": password,
                 "property_name": property_name.strip(),
                 "property_address": property_address.strip(),
                 "preferred_language": lang,
+                "redirect_to": redirect_to,
             },
         )
     except SupabaseError as exc:
         return redirect_with_flash("/register-owner", "error", exc.message, exc.message_hi)
 
-    resp = redirect_with_flash(
-        "/owner",
+    q_email = urllib.parse.quote(res.get("email") or clean_email)
+    return redirect_with_flash(
+        f"/verify-email?email={q_email}",
         "info",
-        "Owner registration submitted! Waiting for Admin approval.",
-        "मालिक पंजीकरण हो गया! एडमिन की मंज़ूरी की प्रतीक्षा है।",
+        res.get("message") or "Verification email sent! Click the link or enter the 6-digit code from your email.",
+        res.get("message_hi") or "सत्यापन ईमेल भेजा गया है! लिंक पर क्लिक करें या 6-अंकीय कोड दर्ज करें।",
     )
-    set_session_cookies(resp, res["session"], "owner")
-    return resp
 
 
 @app.post("/register-tenant")
@@ -336,61 +399,543 @@ async def register_tenant(
     request: Request,
     full_name: str = Form(...),
     phone: str = Form(...),
-    pin: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
     owner_code: str = Form(""),
 ):
+    redirect_to = f"{_public_base_url(request)}/auth/callback"
+    clean_email = email.strip().lower()
     try:
         res = await db.invoke_function(
             "auth-pin",
             {
-                "action": "register_tenant",
+                "action": "register_email_tenant",
                 "full_name": full_name.strip(),
                 "phone": normalize_phone(phone),
-                "pin": pin.strip(),
+                "email": clean_email,
+                "password": password,
                 "owner_code": owner_code.strip(),
+                "redirect_to": redirect_to,
             },
         )
     except SupabaseError as exc:
         return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
 
-    resp = redirect_with_flash(
-        "/tenant",
-        "success",
-        "Account created! Please fill your details and co-residents below.",
-        "खाता बन गया! कृपया नीचे अपना विवरण और साथ रहने वालों की जानकारी भरें।",
+    q_email = urllib.parse.quote(res.get("email") or clean_email)
+    return redirect_with_flash(
+        f"/verify-email?email={q_email}",
+        "info",
+        res.get("message") or "Verification email sent! Click the link or enter the 6-digit code from your email.",
+        res.get("message_hi") or "सत्यापन ईमेल भेजा गया है! लिंक पर क्लिक करें या 6-अंकीय कोड दर्ज करें।",
     )
-    set_session_cookies(resp, res["session"], "tenant")
-    return resp
 
 
 @app.post("/login")
 async def login_submit(
     request: Request,
-    phone: str = Form(...),
-    pin: str = Form(...),
+    identifier: str = Form(""),
+    credential: str = Form(""),
+    phone: str = Form(""),
+    pin: str = Form(""),
 ):
+    ident = (identifier or phone).strip()
+    cred = (credential or pin).strip()
     try:
         res = await db.invoke_function(
             "auth-pin",
             {
                 "action": "login",
-                "phone": normalize_phone(phone),
-                "pin": pin.strip(),
+                "identifier": ident,
+                "credential": cred,
             },
         )
     except SupabaseError as exc:
-        return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+        payload = exc.payload or {}
+        if payload.get("email_verification_pending"):
+            pending_email = str(payload.get("email") or ident)
+            q_email = urllib.parse.quote(pending_email)
+            return redirect_with_flash(
+                f"/verify-email?email={q_email}",
+                "info",
+                exc.message,
+                exc.message_hi,
+            )
+        resp = redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+        rem = int(payload.get("remaining_seconds") or 0)
+        req_adm = bool(payload.get("requires_admin_unlock"))
+        if rem > 0 or req_adm:
+            set_lockout(
+                resp,
+                remaining_seconds=rem,
+                requires_admin_unlock=req_adm,
+                stage=int(payload.get("lock_stage") or 0),
+            )
+        return resp
 
     role = res.get("role", "tenant")
-    if role == "admin":
-        target = "/admin"
-    elif role == "owner":
-        target = "/owner"
-    else:
-        target = "/tenant"
+    email = str(res.get("email") or "")
+    email_verified = bool(res.get("email_verified"))
+    target = _role_home(role) if email_verified else "/verify-email"
     resp = RedirectResponse(url=target, status_code=303)
-    set_session_cookies(resp, res["session"], role)
+    set_session_cookies(resp, res["session"], role, email=email, email_verified=email_verified)
     return resp
+
+
+@app.get("/auth/google")
+async def auth_google_start(
+    request: Request,
+    client: str = "web",
+    handoff: str = "",
+    mode: str = "login",
+):
+    verifier, challenge = _generate_pkce_pair()
+    base_url = _public_base_url(request)
+    redirect_uri = f"{base_url}/auth/callback"
+    settings = get_settings()
+    params = urllib.parse.urlencode(
+        {
+            "provider": "google",
+            "redirect_to": redirect_uri,
+            "code_challenge": challenge,
+            "code_challenge_method": "s256",
+        }
+    )
+    authorize_url = f"{settings.supabase_url}/auth/v1/authorize?{params}"
+    resp = RedirectResponse(url=authorize_url, status_code=302)
+    resp.set_cookie(
+        key=PKCE_COOKIE,
+        value=encode_signed_cookie(
+            {
+                "verifier": verifier,
+                "client": "android" if client == "android" else "web",
+                "handoff": handoff.strip()[:64],
+                "mode": "link_old" if mode == "link_old" else "login",
+            }
+        ),
+        httponly=True,
+        samesite="lax",
+        secure=settings.is_production,
+        max_age=600,
+        path="/",
+    )
+    return resp
+
+
+@app.get("/auth/callback", response_class=HTMLResponse)
+async def auth_oauth_callback(
+    request: Request,
+    code: str = "",
+    error: str = "",
+    error_description: str = "",
+):
+    lang = get_request_lang(request)
+    if error:
+        return redirect_with_flash("/login", "error", error_description or error)
+
+    pkce_raw = request.cookies.get(PKCE_COOKIE)
+    pkce = decode_signed_cookie(pkce_raw or "") or {}
+    client_kind = pkce.get("client", "web")
+    handoff_id = pkce.get("handoff", "")
+    mode = pkce.get("mode", "login")
+    verifier = pkce.get("verifier", "")
+
+    if not code:
+        # Handle implicit/hash fragment email confirmation or OAuth redirects safely
+        html = """<!doctype html><html><head><meta charset="utf-8"><title>Completing Sign-In...</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:3rem;">
+<p>Completing authentication, please wait...</p>
+<script>
+const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+const at = hash.get('access_token');
+if (at) {
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = '/auth/callback-fragment';
+  const inp = document.createElement('input');
+  inp.type = 'hidden'; inp.name = 'access_token'; inp.value = at;
+  form.appendChild(inp);
+  const rt = document.createElement('input');
+  rt.type = 'hidden'; rt.name = 'refresh_token'; rt.value = hash.get('refresh_token') || '';
+  form.appendChild(rt);
+  document.body.appendChild(form);
+  form.submit();
+} else {
+  window.location.replace('/login');
+}
+</script></body></html>"""
+        return HTMLResponse(content=html)
+
+    if not verifier:
+        return redirect_with_flash("/login", "error", "Login session expired. Please try again.", "लॉग इन सत्र समाप्त हो गया। कृपया दोबारा प्रयास करें।")
+
+    try:
+        session_data = await db.exchange_pkce_code(code, verifier)
+    except SupabaseError as exc:
+        return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+
+    return await _finish_oauth_session(request, session_data, client_kind, handoff_id, mode, lang)
+
+
+@app.post("/auth/callback-fragment")
+async def auth_oauth_callback_fragment(
+    request: Request,
+    access_token: str = Form(...),
+    refresh_token: str = Form(""),
+):
+    lang = get_request_lang(request)
+    pkce = decode_signed_cookie(request.cookies.get(PKCE_COOKIE) or "") or {}
+    session_data = {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at": int(time.time()) + 3600,
+    }
+    return await _finish_oauth_session(
+        request,
+        session_data,
+        pkce.get("client", "web"),
+        pkce.get("handoff", ""),
+        pkce.get("mode", "login"),
+        lang,
+    )
+
+
+async def _finish_oauth_session(
+    request: Request,
+    session_data: Dict[str, Any],
+    client_kind: str,
+    handoff_id: str,
+    mode: str,
+    lang: str,
+) -> Response:
+    if mode == "link_old":
+        old_user = await get_current_user(request)
+        if not old_user:
+            return redirect_with_flash("/login", "error", "Please login first before linking Google.")
+        try:
+            res = await db.invoke_function(
+                "auth-pin",
+                {
+                    "action": "oauth_link_old_user",
+                    "old_access_token": old_user.access_token,
+                    "google_access_token": session_data["access_token"],
+                },
+            )
+        except SupabaseError as exc:
+            resp = redirect_with_flash("/verify-email", "error", exc.message, exc.message_hi, old_user)
+            resp.delete_cookie(PKCE_COOKIE, path="/")
+            return resp
+        final_session = res.get("session") or session_data
+        role = res.get("role", old_user.role)
+        resp = redirect_with_flash(
+            _role_home(role),
+            "success",
+            "Email verified and Google linked!",
+            "ईमेल सत्यापित हो गया और Google जुड़ गया!",
+        )
+        set_session_cookies(resp, final_session, role, email=res.get("email", ""), email_verified=True)
+        resp.delete_cookie(PKCE_COOKIE, path="/")
+        return resp
+
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {"action": "oauth_resolve", "access_token": session_data["access_token"]},
+        )
+    except SupabaseError as exc:
+        resp = redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+        resp.delete_cookie(PKCE_COOKIE, path="/")
+        return resp
+
+    if client_kind == "android" and handoff_id:
+        handoff_payload = {**res, "session": res.get("session") or session_data}
+        try:
+            await db.invoke_function(
+                "auth-pin",
+                {"action": "oauth_handoff_save", "handoff_id": handoff_id, "payload": handoff_payload},
+            )
+        except SupabaseError as exc:
+            return HTMLResponse(f"<h3>Could not hand off login to app: {exc.message}</h3>", status_code=400)
+        html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KirayaSetu Google Sign-In</title></head>
+<body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f8fafc;margin:0;padding:1.5rem;text-align:center;">
+<div style="background:#fff;padding:2rem;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,0.08);max-width:420px;">
+<h2 style="color:#16a34a;margin-top:0;">Google Sign-In Successful!</h2>
+<p style="color:#334155;font-size:1rem;">You can now switch back to the <strong>KirayaSetu</strong> app on your phone.</p>
+<p style="color:#64748b;font-size:0.9rem;">आप अब अपने फ़ोन पर <strong>किरायासेतु</strong> ऐप में वापस जा सकते हैं।</p>
+</div></body></html>"""
+        resp = HTMLResponse(content=html)
+        resp.delete_cookie(PKCE_COOKIE, path="/")
+        return resp
+
+    if res.get("status") == "needs_registration":
+        settings = get_settings()
+        resp = RedirectResponse(url="/auth/complete-google", status_code=303)
+        resp.set_cookie(
+            key=GOOGLE_ONBOARD_COOKIE,
+            value=encode_signed_cookie(
+                {
+                    "access_token": session_data["access_token"],
+                    "refresh_token": session_data.get("refresh_token", ""),
+                    "expires_at": int(session_data.get("expires_at") or (time.time() + 3600)),
+                    "email": res.get("email", ""),
+                    "full_name": res.get("full_name", ""),
+                }
+            ),
+            httponly=True,
+            samesite="lax",
+            secure=settings.is_production,
+            max_age=900,
+            path="/",
+        )
+        resp.delete_cookie(PKCE_COOKIE, path="/")
+        return resp
+
+    final_session = res.get("session") or session_data
+    role = res.get("role", "tenant")
+    resp = RedirectResponse(url=_role_home(role), status_code=303)
+    set_session_cookies(resp, final_session, role, email=res.get("email", ""), email_verified=True)
+    resp.delete_cookie(PKCE_COOKIE, path="/")
+    return resp
+
+
+@app.get("/auth/app-handoff/{handoff_id}")
+async def auth_app_handoff_poll(handoff_id: str):
+    try:
+        res = await db.invoke_function("auth-pin", {"action": "oauth_handoff_pop", "handoff_id": handoff_id})
+        return JSONResponse(res)
+    except SupabaseError:
+        return JSONResponse({"ready": False})
+
+
+@app.get("/auth/complete-google", response_class=HTMLResponse)
+async def complete_google_page(request: Request):
+    onboard = decode_signed_cookie(request.cookies.get(GOOGLE_ONBOARD_COOKIE) or "")
+    if not onboard or not onboard.get("access_token"):
+        return redirect_with_flash("/login", "error", "Google registration session expired. Please sign in again.")
+    lang = get_request_lang(request)
+    owners = []
+    try:
+        boot = await db.invoke_function("auth-pin", {"action": "check_bootstrap"})
+        owners = boot.get("owners", [])
+    except SupabaseError:
+        pass
+    return render(
+        request,
+        "complete_google.html",
+        None,
+        lang,
+        {
+            "page_title": t("google_complete_title", lang),
+            "onboard": onboard,
+            "owners": owners,
+        },
+    )
+
+
+@app.post("/auth/complete-google")
+async def complete_google_submit(
+    request: Request,
+    role_choice: str = Form("tenant"),
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    owner_code: str = Form(""),
+    property_name: str = Form("Rental Property"),
+    property_address: str = Form(""),
+):
+    onboard = decode_signed_cookie(request.cookies.get(GOOGLE_ONBOARD_COOKIE) or "")
+    if not onboard or not onboard.get("access_token"):
+        return redirect_with_flash("/login", "error", "Google registration session expired. Please try again.")
+    lang = get_request_lang(request)
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "oauth_complete_registration",
+                "access_token": onboard["access_token"],
+                "role_choice": role_choice.strip(),
+                "full_name": full_name.strip(),
+                "phone": normalize_phone(phone),
+                "owner_code": owner_code.strip(),
+                "property_name": property_name.strip(),
+                "property_address": property_address.strip(),
+                "preferred_language": lang,
+            },
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/auth/complete-google", "error", exc.message, exc.message_hi)
+
+    session_obj = res.get("session") or {
+        "access_token": onboard["access_token"],
+        "refresh_token": onboard.get("refresh_token", ""),
+        "expires_at": onboard.get("expires_at", int(time.time()) + 3600),
+        "user": {"email": onboard.get("email", "")},
+    }
+    role = res.get("role", role_choice)
+    msg_en = (
+        "Owner registration submitted! Waiting for Admin approval."
+        if role == "owner"
+        else "Google registration complete! Fill your details below."
+    )
+    msg_hi = (
+        "मालिक पंजीकरण हो गया! एडमिन की मंज़ूरी की प्रतीक्षा है।"
+        if role == "owner"
+        else "पंजीकरण पूरा हुआ! नीचे अपना विवरण भरें।"
+    )
+    resp = redirect_with_flash(_role_home(role), "success", msg_en, msg_hi)
+    set_session_cookies(resp, session_obj, role, email=res.get("email", onboard.get("email", "")), email_verified=True)
+    resp.delete_cookie(GOOGLE_ONBOARD_COOKIE, path="/")
+    return resp
+
+
+@app.get("/verify-email", response_class=HTMLResponse)
+async def verify_email_page(request: Request, email: str = ""):
+    lang = get_request_lang(request)
+    user = await get_current_user(request)
+    pending_email = email.strip().lower()
+
+    if user:
+        try:
+            st = await db.invoke_function("auth-pin", {"action": "check_email_status"}, user.access_token)
+            if st.get("email_verified"):
+                session_like = {
+                    "access_token": user.access_token,
+                    "refresh_token": user.refresh_token,
+                    "expires_at": user.expires_at,
+                    "user": {"id": user.user_id, "email": st.get("email", "")},
+                }
+                resp = redirect_with_flash(
+                    _role_home(user.role),
+                    "success",
+                    "Email verified! Welcome back.",
+                    "ईमेल सत्यापित हो गया!",
+                )
+                set_session_cookies(resp, session_like, user.role, email=st.get("email", ""), email_verified=True)
+                return resp
+            if st.get("email"):
+                pending_email = st["email"]
+        except SupabaseError:
+            pass
+        if not pending_email:
+            pending_email = user.email
+
+    if not user and not pending_email:
+        return RedirectResponse(url="/login", status_code=303)
+
+    return render(
+        request,
+        "verify_email.html",
+        user,
+        lang,
+        {
+            "page_title": t("email_verify_title", lang),
+            "pending_email": pending_email,
+            "is_old_user": bool(user and not user.email_verified),
+        },
+    )
+
+
+@app.post("/verify-email/register")
+async def verify_email_register_old_user(
+    request: Request,
+    email: str = Form(...),
+    new_password: str = Form(""),
+):
+    user = await get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    clean_email = email.strip().lower()
+    redirect_to = f"{_public_base_url(request)}/auth/callback"
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {
+                "action": "old_user_register_email",
+                "email": clean_email,
+                "new_password": new_password,
+                "redirect_to": redirect_to,
+            },
+            user.access_token,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/verify-email", "error", exc.message, exc.message_hi, user)
+
+    session_like = {
+        "access_token": user.access_token,
+        "refresh_token": user.refresh_token,
+        "expires_at": user.expires_at,
+        "user": {"id": user.user_id, "email": clean_email},
+    }
+    resp = redirect_with_flash(
+        f"/verify-email?email={urllib.parse.quote(clean_email)}",
+        "info",
+        res.get("message") or "Verification email sent! Enter the 6-digit code or click the link.",
+        res.get("message_hi") or "सत्यापन ईमेल भेजा गया!",
+    )
+    set_session_cookies(resp, session_like, user.role, email=clean_email, email_verified=False)
+    return resp
+
+
+@app.post("/verify-email/otp")
+async def verify_email_otp_submit(
+    request: Request,
+    email: str = Form(...),
+    otp: str = Form(...),
+):
+    clean_email = email.strip().lower()
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {"action": "verify_email_otp", "email": clean_email, "otp": otp.strip()},
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(
+            f"/verify-email?email={urllib.parse.quote(clean_email)}",
+            "error",
+            exc.message,
+            exc.message_hi,
+        )
+
+    role = res.get("role", "tenant")
+    resp = redirect_with_flash(
+        _role_home(role),
+        "success",
+        "Email verified successfully!",
+        "ईमेल सफलतापूर्वक सत्यापित हो गया!",
+    )
+    set_session_cookies(resp, res["session"], role, email=res.get("email", clean_email), email_verified=True)
+    return resp
+
+
+@app.post("/verify-email/resend")
+async def verify_email_resend_submit(
+    request: Request,
+    email: str = Form(...),
+):
+    clean_email = email.strip().lower()
+    redirect_to = f"{_public_base_url(request)}/auth/callback"
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {"action": "resend_verification_email", "email": clean_email, "redirect_to": redirect_to},
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(
+            f"/verify-email?email={urllib.parse.quote(clean_email)}",
+            "error",
+            exc.message,
+            exc.message_hi,
+        )
+    return redirect_with_flash(
+        f"/verify-email?email={urllib.parse.quote(clean_email)}",
+        "success",
+        res.get("message") or "Verification email resent!",
+        res.get("message_hi") or "सत्यापन ईमेल दोबारा भेजा गया!",
+    )
+
+
+@app.post("/verify-email/check")
+async def verify_email_check_submit(request: Request):
+    return RedirectResponse(url="/verify-email", status_code=303)
 
 
 @app.post("/logout")
@@ -464,22 +1009,42 @@ async def hidden_admin_setup(
 @app.post("/ks-admin/login")
 async def hidden_admin_login(
     request: Request,
-    phone: str = Form(...),
-    pin: str = Form(...),
+    identifier: str = Form(""),
+    credential: str = Form(""),
+    phone: str = Form(""),
+    pin: str = Form(""),
 ):
+    ident = (identifier or phone).strip()
+    cred = (credential or pin).strip()
     try:
         res = await db.invoke_function(
             "auth-pin",
-            {"action": "login", "phone": normalize_phone(phone), "pin": pin.strip()},
+            {"action": "login", "identifier": ident, "credential": cred, "expected_role": "admin"},
         )
     except SupabaseError as exc:
-        return redirect_with_flash("/ks-admin", "error", exc.message, exc.message_hi)
+        payload = exc.payload or {}
+        if payload.get("email_verification_pending"):
+            q_email = urllib.parse.quote(str(payload.get("email") or ident))
+            return redirect_with_flash(f"/verify-email?email={q_email}", "info", exc.message, exc.message_hi)
+        resp = redirect_with_flash("/ks-admin", "error", exc.message, exc.message_hi)
+        rem = int(payload.get("remaining_seconds") or 0)
+        req_adm = bool(payload.get("requires_admin_unlock"))
+        if rem > 0 or req_adm:
+            set_lockout(
+                resp,
+                remaining_seconds=rem,
+                requires_admin_unlock=req_adm,
+                stage=int(payload.get("lock_stage") or 0),
+            )
+        return resp
 
     if res.get("role") != "admin":
         return redirect_with_flash("/ks-admin", "error", "Only Admin accounts can login here.", "यहाँ केवल एडमिन ही लॉग इन कर सकते हैं।")
 
-    resp = RedirectResponse(url="/admin", status_code=303)
-    set_session_cookies(resp, res["session"], "admin")
+    email = str(res.get("email") or "")
+    email_verified = bool(res.get("email_verified"))
+    resp = RedirectResponse(url="/admin" if email_verified else "/verify-email", status_code=303)
+    set_session_cookies(resp, res["session"], "admin", email=email, email_verified=email_verified)
     return resp
 
 
@@ -492,11 +1057,18 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
     if tab not in ("all", "by_owner", "approvals", "non_active", "deleted"):
         tab = "all"
 
-    owners, tenants, members, payments = await asyncio.gather(
+    async def _safe_lockouts() -> List[Dict[str, Any]]:
+        try:
+            return await db.select("auth_lockouts", user.access_token, {"order": "last_attempt_at.desc"})
+        except SupabaseError:
+            return []
+
+    owners, tenants, members, payments, raw_lockouts = await asyncio.gather(
         db.select("owners", user.access_token, {"order": "created_at.desc"}),
         db.select("tenants", user.access_token, {"order": "created_at.desc"}),
         db.select("household_members", user.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
         db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "500"}),
+        _safe_lockouts(),
     )
 
     owner_map = {o["id"]: o for o in owners}
@@ -611,7 +1183,29 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
                 p["owner_name"] = ow_info.get("full_name", "-")
                 pending_cash_payments.append(p)
 
-    total_admin_pending = len(pending_owners) + len(pending_tenants) + len(pending_members) + len(pending_cash_payments)
+    now_dt = datetime.now(timezone.utc)
+    lockouts: List[Dict[str, Any]] = []
+    for lk in raw_lockouts or []:
+        rem_sec = 0
+        if lk.get("locked_until"):
+            try:
+                lu_dt = datetime.fromisoformat(str(lk["locked_until"]).replace("Z", "+00:00"))
+                rem_sec = max(0, int((lu_dt - now_dt).total_seconds()))
+            except ValueError:
+                rem_sec = 0
+        req_adm = bool(lk.get("requires_admin_unlock"))
+        if req_adm or rem_sec > 0 or int(lk.get("consecutive_failures") or 0) > 0:
+            lk["remaining_seconds"] = rem_sec
+            lockouts.append(lk)
+
+    locked_urgent_count = sum(1 for lk in lockouts if lk.get("requires_admin_unlock") or lk.get("remaining_seconds", 0) > 0)
+    total_admin_pending = (
+        len(pending_owners)
+        + len(pending_tenants)
+        + len(pending_members)
+        + len(pending_cash_payments)
+        + locked_urgent_count
+    )
 
     nav_map = {
         "all": "admin_all",
@@ -638,12 +1232,41 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
             "pending_tenants": pending_tenants,
             "pending_members": pending_members,
             "pending_cash_payments": pending_cash_payments,
+            "lockouts": lockouts,
+            "locked_urgent_count": locked_urgent_count,
             "deleted_tenants": deleted_tenants,
             "selected_owner": selected_owner,
             "tenants": [t for t in active_or_vacated_tenants if owner_map.get(t["owner_id"], {}).get("is_active", True)],
             "payments": payments,
             "total_approved_payments": total_approved_payments,
         },
+    )
+
+
+@app.post("/admin/lockouts/unlock")
+async def admin_unlock_lockout(
+    request: Request,
+    identifier: str = Form(...),
+    redirect_to: str = Form("/admin?tab=approvals"),
+):
+    user = await get_current_user(request)
+    if not user or user.role != "admin":
+        return RedirectResponse(url="/ks-admin", status_code=303)
+    target = redirect_to if redirect_to.startswith("/admin") else "/admin?tab=approvals"
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "admin_unlock_account", "identifier": identifier.strip()},
+            user.access_token,
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(
+        target,
+        "success",
+        "Account lock removed! User can sign in again.",
+        "खाते का लॉक हटा दिया गया! यूज़र अब दोबारा लॉग इन कर सकते हैं।",
+        user,
     )
 
 
@@ -1090,7 +1713,7 @@ async def admin_impersonate_user(
     dest = "/owner" if res.get("role") == "owner" else "/tenant"
     resp = redirect_with_flash(dest, "info", f"Impersonating {res.get('label', target_role)}. Use the top banner to return to Admin.", f"आप {res.get('label', target_role)} के रूप में देख रहे हैं।", None)
     set_admin_backup_cookie(resp, user, str(res.get("role", target_role)), str(res.get("label", "")))
-    set_session_cookies(resp, res["session"], str(res.get("role", target_role)))
+    set_session_cookies(resp, res["session"], str(res.get("role", target_role)), email_verified=True)
     return resp
 
 
@@ -1106,7 +1729,13 @@ async def admin_stop_impersonate(request: Request):
         "user": {"id": backup["user_id"]},
     }
     resp = redirect_with_flash("/admin", "success", "Returned to Admin Console.", "एडमिन पैनल पर वापस आ गए।")
-    set_session_cookies(resp, session_like, "admin")
+    set_session_cookies(
+        resp,
+        session_like,
+        "admin",
+        email=str(backup.get("email") or ""),
+        email_verified=bool(backup.get("email_verified", True)),
+    )
     clear_admin_backup_cookie(resp)
     return resp
 
@@ -2430,8 +3059,13 @@ async def tenant_save_profile(request: Request):
         else:
             auth_user = await db.get_auth_user(user.access_token)
             phone = (auth_user.get("user_metadata") or {}).get("phone")
-            if not phone and auth_user.get("email", "").endswith("@kirayasetu.in"):
-                phone = auth_user["email"].split("@")[0]
+            auth_email = str(auth_user.get("email") or "").strip().lower()
+            if not phone and auth_email.endswith("@kirayasetu.in"):
+                phone = auth_email.split("@")[0]
+            real_email = auth_email if (auth_email and not auth_email.endswith("@kirayasetu.in")) else (user.email or None)
+            email_is_verified = bool(
+                user.email_verified or (auth_user.get("email_confirmed_at") and real_email)
+            )
 
             created = await db.insert(
                 "tenants",
@@ -2443,6 +3077,8 @@ async def tenant_save_profile(request: Request):
                     "created_by_owner": False,
                     "full_name": full_name,
                     "phone": phone,
+                    "email": real_email,
+                    "email_verified": email_is_verified,
                     "room_number": room_number,
                     "hometown": hometown,
                     "last_location": last_location,
