@@ -63,6 +63,18 @@
     </nav>
     {% endif %}
 
+    {% if impersonating %}
+    <div class="alert alert-warn row-between" style="border:2px solid #b06000;margin-bottom:14px;">
+      <div>
+        <strong>{{ 'इम्पर्सोनेशन मोड:' if lang == 'hi' else 'Impersonation Mode:' }}</strong>
+        {{ impersonating.target_label }} ({{ impersonating.target_role|upper }})
+      </div>
+      <form method="post" action="/admin/stop-impersonate" style="margin:0;">
+        <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_return_to_admin') }}</button>
+      </form>
+    </div>
+    {% endif %}
+
     {% if flash %}
     <div class="alert alert-{{ flash.kind }}">{{ flash.text }}</div>
     {% endif %}

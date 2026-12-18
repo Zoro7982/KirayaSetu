@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card" style="max-width:640px;margin:0 auto;">
+  <div class="row-between" style="margin-bottom:10px;">
+    <h2 class="card-title" style="margin:0;">
+      {% if owner %}
+        {{ 'मालिक प्रोफ़ाइल देखें / बदलें' if lang == 'hi' else 'View / Edit Owner Profile' }} ({{ owner.owner_code }})
+      {% else %}
+        {{ t('admin_create_owner') }}
+      {% endif %}
+    </h2>
+    <a href="/admin" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+  </div>
+
+  {% if owner and owner.is_active %}
+  <form method="post" action="/admin/impersonate" style="margin-bottom:12px;">
+    <input type="hidden" name="target_role" value="owner">
+    <input type="hidden" name="target_id" value="{{ owner.id }}">
+    <button type="submit" class="btn btn-outline btn-sm">{{ t('admin_impersonate') }}</button>
+  </form>
+  {% endif %}
+
+  <form method="post" action="{{ '/admin/owners/' ~ owner.id ~ '/edit' if owner else '/admin/owners/new' }}">
+    <div class="form-group">
+      <label for="full_name">{{ t('owner_name_label') }} *</label>
+      <input id="full_name" name="full_name" type="text" required value="{{ owner.full_name if owner else '' }}">
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label for="property_name">{{ t('property_name') }} *</label>
+        <input id="property_name" name="property_name" type="text" required value="{{ owner.property_name if owner else '' }}">
+      </div>
+      <div class="form-group">
+        <label for="phone">{{ t('mobile_number') }} *</label>
+        <input id="phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ owner.phone if owner else '' }}" placeholder="9876543210">
+      </div>
+    </div>
+    <div class="form-group">
+      <label for="property_address">{{ t('property_address') }}</label>
+      <input id="property_address" name="property_address" type="text" value="{{ owner.property_address if owner else '' }}">
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label for="approval_status">{{ 'स्थिति (Approval Status)' if lang == 'hi' else 'Approval Status' }} *</label>
+        <select id="approval_status" name="approval_status" required>
+          {% for st in ['approved', 'pending', 'rejected'] %}
+          <option value="{{ st }}" {{ 'selected' if (owner and owner.approval_status == st) or (not owner and st == 'approved') else '' }}>{{ t('status_' ~ st) }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="pin">{{ t('pin_4_digit') }} {{ '' if owner else '*' }}</label>
+        <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" {{ '' if owner else 'required' }} placeholder="{{ 'छोड़ें यदि नहीं बदलना' if owner and lang == 'hi' else ('Leave blank to keep unchanged' if owner else '4 digits') }}">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">{{ t('save') }}</button>
+  </form>
+</div>
+
+{% endblock %}

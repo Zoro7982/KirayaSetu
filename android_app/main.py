@@ -135,6 +135,11 @@ async def main(page: ft.Page) -> None:
                     await render()
                     return
             elif state.role == "admin":
+                if state.extra.get("admin_subview"):
+                    state.extra.pop("admin_subview", None)
+                    await view.confirm_pop(False)
+                    await render()
+                    return
                 if state.admin_tab != 0:
                     state.admin_tab = 0
                     await view.confirm_pop(False)

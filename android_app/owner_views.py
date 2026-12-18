@@ -616,35 +616,36 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                 )
             )
 
-        # Delete Tenant with explicit warning (optimistic + background sync)
-        def do_delete_tenant() -> None:
-            def mutate(c: Dict[str, Any]) -> None:
-                c["active_tenants"] = [x for x in c["active_tenants"] if x["id"] != tenant_id]
+        # Delete Tenant with explicit warning (available for both active and vacated tenants)
+    def do_delete_tenant() -> None:
+        def mutate(c: Dict[str, Any]) -> None:
+            c["active_tenants"] = [x for x in c["active_tenants"] if x["id"] != tenant_id]
+            c["old_tenants"] = [x for x in c["old_tenants"] if x["id"] != tenant_id]
 
-            state.extra.pop("owner_subview", None)
-            _run_optimistic_owner(
-                state,
-                mutate,
-                lambda: state.api.invoke("auth-pin", {"action": "owner_delete_tenant", "tenant_id": tenant_id}, state.access_token),
-                "Tenant deleted! Syncing in background...",
-            )
-
-        controls.append(
-            card(
-                [
-                    ft.Text(t("delete_tenant", lang), weight=ft.FontWeight.BOLD, color=RED),
-                    ft.Text(t("delete_warning", lang), size=12, color=MUTED),
-                    ft.FilledButton(
-                        content=t("delete_tenant", lang),
-                        bgcolor=RED,
-                        color="#FFFFFF",
-                        on_click=lambda _: show_confirm(state, t("delete_tenant", lang), t("delete_warning", lang), t("delete_tenant", lang), do_delete_tenant, danger=True),
-                    ),
-                ],
-                bgcolor="#FFF5F5",
-                border_color="#F2B8B5",
-            )
+        state.extra.pop("owner_subview", None)
+        _run_optimistic_owner(
+            state,
+            mutate,
+            lambda: state.api.invoke("auth-pin", {"action": "owner_delete_tenant", "tenant_id": tenant_id}, state.access_token),
+            "Tenant deleted! Syncing in background...",
         )
+
+    controls.append(
+        card(
+            [
+                ft.Text(t("delete_tenant", lang), weight=ft.FontWeight.BOLD, color=RED),
+                ft.Text(t("delete_warning", lang), size=12, color=MUTED),
+                ft.FilledButton(
+                    content=t("delete_tenant", lang),
+                    bgcolor=RED,
+                    color="#FFFFFF",
+                    on_click=lambda _: show_confirm(state, t("delete_tenant", lang), t("delete_warning", lang), t("delete_tenant", lang), do_delete_tenant, danger=True),
+                ),
+            ],
+            bgcolor="#FFF5F5",
+            border_color="#F2B8B5",
+        )
+    )
 
     # Co-residents & Payments summary
     mem_ctrls: List[ft.Control] = [ft.Text(f"People living with tenant ({len(members)})", weight=ft.FontWeight.BOLD)]

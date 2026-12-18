@@ -545,11 +545,46 @@ def mount_screen(
     page.padding = 0
     page.appbar = appbar
     page.navigation_bar = navbar
+
+    content_ctrl: ft.Control = body
+    backup = state.extra.get("admin_backup")
+    if backup:
+        async def exit_imp(_e: ft.ControlEvent) -> None:
+            b = state.extra.pop("admin_backup", None)
+            if not b:
+                return
+            state.access_token = b["access_token"]
+            state.refresh_token = b["refresh_token"]
+            state.role = "admin"
+            state.user_id = b["user_id"]
+            state.extra.pop("owner_cache", None)
+            state.extra.pop("owner_subview", None)
+            state.extra.pop("tenant_cache", None)
+            state.extra.pop("admin_cache", None)
+            await state.prefs.set("ks_refresh_token", state.refresh_token)
+            await state.prefs.set("ks_role", "admin")
+            if state.render_fn:
+                await state.render_fn()
+
+        banner = ft.Container(
+            bgcolor="#FEF7E0",
+            border=ft.Border.all(1.5, AMBER),
+            border_radius=10,
+            padding=8,
+            content=wrap_row(
+                [
+                    ft.Text(f"Impersonating: {backup.get('label', '')}", size=12, weight=ft.FontWeight.BOLD, color=AMBER),
+                    ft.FilledButton(content="Back to Admin", bgcolor=NAVY, color="#FFFFFF", on_click=exit_imp),
+                ]
+            ),
+        )
+        content_ctrl = ft.Column(expand=True, spacing=8, controls=[banner, body])
+
     page.controls = [
         ft.SafeArea(
             expand=True,
             minimum_padding=ft.Padding(10, 6, 10, 8),
-            content=body,
+            content=content_ctrl,
         )
     ]
     page.update()

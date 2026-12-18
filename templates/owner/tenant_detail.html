@@ -12,13 +12,21 @@
       </div>
     </div>
     <div class="inline-actions">
-      <span class="badge badge-{{ tenant.approval_status }}">{{ t('status_' ~ tenant.approval_status) }}</span>
+      <span class="badge badge-{{ 'rejected' if tenant.lifecycle_status == 'vacated' else tenant.approval_status }}">
+        {{ 'Vacated (Read-Only)' if tenant.lifecycle_status == 'vacated' and lang == 'en' else ('खाली कर चुके हैं' if tenant.lifecycle_status == 'vacated' else t('status_' ~ tenant.approval_status)) }}
+      </span>
+      {% if tenant.lifecycle_status == 'active' %}
       <a href="/owner/tenants/{{ tenant.id }}/edit" class="btn btn-outline btn-sm">{{ t('edit') }}</a>
+      {% endif %}
       <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
     </div>
   </div>
 
-  {% if tenant.approval_status != 'approved' %}
+  {% if tenant.lifecycle_status == 'vacated' %}
+  <div class="alert alert-warn" style="margin-top:12px;">
+    {{ t('vacated_readonly_msg') }}
+  </div>
+  {% elif tenant.approval_status != 'approved' %}
   <div class="alert alert-warn" style="margin-top:12px;">
     <div>{{ 'यह किरायेदार प्रोफ़ाइल आपकी मंज़ूरी की प्रतीक्षा में है।' if lang == 'hi' else 'This tenant profile is awaiting your approval.' }}</div>
     <form method="post" action="/owner/tenants/{{ tenant.id }}/review" class="inline-actions" style="margin-top:8px;">
@@ -69,6 +77,7 @@
     <h3 class="card-title" style="margin:0;">{{ t('fix_update_rent') }}</h3>
     <div style="font-size:20px;font-weight:800;color:#0f62fe;">₹{{ format_inr(tenant.monthly_rent) }} / {{ 'महीना' if lang == 'hi' else 'month' }}</div>
   </div>
+  {% if tenant.lifecycle_status == 'active' %}
   <p class="help-text">{{ t('rent_increase_notice') }}</p>
   <form method="post" action="/owner/tenants/{{ tenant.id }}/rent" class="grid-3" style="align-items:end;margin-top:10px;">
     <div class="form-group" style="margin:0;">
@@ -87,6 +96,7 @@
       <button type="submit" class="btn btn-primary">{{ t('save') }}</button>
     </div>
   </form>
+  {% endif %}
 
   {% if rent_history %}
   <hr class="divider">
@@ -135,13 +145,13 @@
         </span>
       </div>
     </div>
-    {% if m.status in ['pending_add', 'pending_edit', 'pending_remove'] %}
+    {% if tenant.lifecycle_status == 'active' and m.status in ['pending_add', 'pending_edit', 'pending_remove'] %}
     <form method="post" action="/owner/members/{{ m.id }}/review" class="inline-actions" style="margin-top:8px;">
       <input type="text" name="reason" placeholder="{{ 'कारण (वैकल्पिक)' if lang == 'hi' else 'Reason (optional)' }}" style="max-width:240px;min-height:38px;">
       <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
       <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
     </form>
-    {% else %}
+    {% elif tenant.lifecycle_status == 'active' %}
     <form method="post" action="/owner/members/{{ m.id }}/remove" style="margin-top:8px;">
       <button type="submit" class="btn btn-outline btn-sm" onclick="return confirm('Remove this person?');">{{ t('delete') }}</button>
     </form>
@@ -149,6 +159,7 @@
   </div>
   {% endfor %}
 
+  {% if tenant.lifecycle_status == 'active' %}
   <hr class="divider">
   <h4 style="margin:0 0 8px 0;">{{ t('add_person_owner_pov') }}</h4>
   <form method="post" action="/owner/tenants/{{ tenant.id }}/members" enctype="multipart/form-data" data-compress-uploads="1">
@@ -186,11 +197,13 @@
     </div>
     <button type="submit" class="btn btn-primary">{{ t('add_person_owner_pov') }}</button>
   </form>
+  {% endif %}
 </div>
 
 <!-- Log / Manage Payments -->
 <div class="card" id="log-payment">
-  <h3 class="card-title">{{ t('log_payment') }}</h3>
+  <h3 class="card-title">{{ t('log_payment') if tenant.lifecycle_status == 'active' else t('nav_payments') }}</h3>
+  {% if tenant.lifecycle_status == 'active' %}
   <form method="post" action="/owner/tenants/{{ tenant.id }}/payments" enctype="multipart/form-data" data-compress-uploads="1">
     <div class="grid-3">
       <div class="form-group">
@@ -237,6 +250,7 @@
   </form>
 
   <hr class="divider">
+  {% endif %}
   <h4 style="margin:0 0 8px 0;">{{ t('nav_payments') }} ({{ payments|length }})</h4>
   {% for p in payments %}
   <div class="tenant-item">
@@ -256,7 +270,7 @@
       </div>
     </div>
 
-    {% if p.approval_status == 'pending' %}
+    {% if tenant.lifecycle_status == 'active' and p.approval_status == 'pending' %}
     <form method="post" action="/owner/payments/{{ p.id }}/review" class="inline-actions" style="margin-top:8px;">
       <input type="hidden" name="redirect_to" value="/owner/tenants/{{ tenant.id }}#log-payment">
       <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:220px;min-height:38px;">
@@ -265,6 +279,7 @@
     </form>
     {% endif %}
 
+    {% if tenant.lifecycle_status == 'active' %}
     <form method="post" action="/owner/payments/{{ p.id }}/update" class="grid-3" style="margin-top:8px;align-items:end;">
       <input type="hidden" name="redirect_to" value="/owner/tenants/{{ tenant.id }}#log-payment">
       <input name="amount_paid" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" value="{{ p.amount_paid|int }}" style="min-height:38px;">
@@ -275,6 +290,7 @@
       </select>
       <button type="submit" class="btn btn-outline btn-sm">{{ t('edit_payment') }}</button>
     </form>
+    {% endif %}
   </div>
   {% endfor %}
 </div>

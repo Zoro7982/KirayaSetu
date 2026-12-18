@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 import flet as ft
 
 from i18n_app import id_type_label, t
@@ -14,11 +14,15 @@ from ui_helpers import (
     NAVY,
     RED,
     AppState,
+    FieldRule,
+    FormValidator,
     badge,
     card,
+    int_field,
     make_appbar,
     mount_screen,
     open_doc_url,
+    scroll_col,
     show_api_error,
     show_confirm,
     show_snack,
@@ -26,7 +30,7 @@ from ui_helpers import (
     text_field,
     wrap_row,
 )
-from validators import format_inr
+from validators import format_inr, normalize_phone, parse_whole_number
 
 
 async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
@@ -185,7 +189,36 @@ def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, 
         detail_controls.append(ft.OutlinedButton(content="Aadhaar Doc", on_click=lambda _e, p=item["aadhaar_doc_path"]: state.page.run_task(open_doc_url, state, p)))
     for m in mems:
         detail_controls.append(ft.Text(f"• {m['full_name']} ({m.get('relation','')}) — {id_type_label(m.get('id_type',''))}: {m.get('id_number','')} [{m.get('status')}]", size=12, color=MUTED))
-    detail_controls.append(
+    act_btns: List[ft.Control] = [
+        ft.OutlinedButton(
+            content="Edit Profile",
+            on_click=lambda _e, tid=item["id"]: state.extra.update({"admin_subview": ("edit_tenant", tid)}) or state.page.run_task(render_admin_screen, state, True),
+        ),
+    ]
+    if item.get("lifecycle_status") == "vacated":
+        def restore_vac(_e: ft.ControlEvent, tid: str = item["id"]) -> None:
+            def mutate(c: Dict[str, Any]) -> None:
+                for tn in c["tenants"]:
+                    if tn["id"] == tid:
+                        tn["lifecycle_status"] = "active"
+                        tn["is_active"] = True
+            _run_optimistic_admin(
+                state,
+                mutate,
+                lambda: state.api.rpc("admin_restore_tenant", state.access_token, {"p_tenant_id": tid}),
+                "Restoring vacated tenant to Active...",
+            )
+        act_btns.append(ft.FilledButton(content="Restore Active", bgcolor=GREEN, color="#FFFFFF", on_click=restore_vac))
+    elif item.get("auth_user_id"):
+        act_btns.append(
+            ft.FilledButton(
+                content="Impersonate",
+                bgcolor=BLUE,
+                color="#FFFFFF",
+                on_click=lambda _e, tid=item["id"]: state.page.run_task(_impersonate_user, state, "tenant", tid),
+            )
+        )
+    act_btns.append(
         ft.FilledButton(
             content=t("admin_delete_tenant", state.lang),
             bgcolor=RED,
@@ -193,6 +226,7 @@ def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, 
             on_click=lambda _e, tid=item["id"], lbl=item["full_name"]: _confirm_admin_delete_tenant(state, tid, lbl),
         )
     )
+    detail_controls.append(wrap_row(act_btns))
     return ft.ExpansionTile(
         title=ft.Text(f"{item['full_name']} ({item.get('room_number') or item.get('tenant_code', '')})", weight=ft.FontWeight.W_600, size=14, color=BLUE),
         subtitle=ft.Text(f"Status: {item.get('approval_status')} • {item.get('lifecycle_status', 'active')}", size=12),
@@ -200,6 +234,212 @@ def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, 
         controls_padding=ft.Padding(12, 4, 12, 8),
         expanded_cross_axis_alignment=ft.CrossAxisAlignment.START,
     )
+
+
+async def _impersonate_user(state: AppState, target_role: str, target_id: str) -> None:
+    try:
+        res = await state.api.invoke(
+            "auth-pin",
+            {"action": "admin_impersonate", "target_role": target_role, "target_id": target_id},
+            state.access_token,
+        )
+        state.extra["admin_backup"] = {
+            "access_token": state.access_token,
+            "refresh_token": state.refresh_token,
+            "user_id": state.user_id,
+            "label": res.get("label", target_role),
+        }
+        sess = res["session"]
+        state.access_token = sess["access_token"]
+        state.refresh_token = sess.get("refresh_token", "")
+        state.role = str(res.get("role", target_role))
+        state.user_id = str((sess.get("user") or {}).get("id") or "")
+        state.owner_tab = 0
+        state.tenant_tab = 0
+        state.extra.pop("owner_cache", None)
+        state.extra.pop("owner_subview", None)
+        state.extra.pop("tenant_cache", None)
+        await state.prefs.set("ks_refresh_token", state.refresh_token)
+        await state.prefs.set("ks_role", state.role)
+        show_snack(state, f"Impersonating {res.get('label', target_role)}")
+        if state.render_fn:
+            await state.render_fn()
+    except Exception as exc:
+        show_api_error(state, exc)
+
+
+async def _render_admin_owner_form(state: AppState, owner: Optional[Dict[str, Any]] = None) -> None:
+    lang = state.lang
+    is_edit = owner is not None
+    name_f = text_field("Owner Full Name *", value=str(owner.get("full_name", "")) if owner else "")
+    prop_f = text_field("Property Name *", value=str(owner.get("property_name", "")) if owner else "")
+    addr_f = text_field("Property Address", value=str(owner.get("property_address", "")) if owner else "", multiline=True)
+    phone_f = int_field("Mobile Number *", value=str(owner.get("phone", "")) if owner else "", max_length=10)
+    status_dd = ft.Dropdown(
+        label="Approval Status *",
+        value=str(owner.get("approval_status", "approved")) if owner else "approved",
+        options=[
+            ft.DropdownOption(key="approved", text="Approved"),
+            ft.DropdownOption(key="pending", text="Pending"),
+            ft.DropdownOption(key="rejected", text="Rejected"),
+        ],
+        expand=True,
+    )
+    pin_f = int_field("4-digit PIN (Optional on Edit)" if is_edit else "4-digit PIN *", max_length=4, password=True)
+    save_btn = ft.FilledButton(content="Save Owner", bgcolor=BLUE, color="#FFFFFF")
+    body = scroll_col([])
+
+    def get_rules() -> List[FieldRule]:
+        rules = [
+            FieldRule("ao_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter full name.", "नाम लिखें।"),
+            FieldRule("ao_prop", prop_f, lambda: bool((prop_f.value or "").strip()), "Enter property name.", "बिल्डिंग का नाम लिखें।"),
+            FieldRule("ao_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit phone.", "10 अंकों का नंबर डालें।"),
+        ]
+        if not is_edit:
+            rules.append(FieldRule("ao_pin", pin_f, lambda: len((pin_f.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"))
+        else:
+            rules.append(FieldRule("ao_pin", pin_f, lambda: not (pin_f.value or "").strip() or len((pin_f.value or "").strip()) == 4, "PIN must be 4 digits.", "पिन 4 अंकों का होना चाहिए।"))
+        return rules
+
+    v = FormValidator(state, body, save_btn, BLUE, get_rules)
+    v.bind(name_f, prop_f, phone_f, pin_f)
+    v.refresh(update_page=False)
+
+    async def save(_e: ft.ControlEvent) -> None:
+        if not await v.validate_and_scroll():
+            return
+        try:
+            payload: Dict[str, Any] = {
+                "action": "admin_update_owner" if is_edit else "admin_create_owner",
+                "full_name": name_f.value.strip(),
+                "property_name": prop_f.value.strip(),
+                "property_address": (addr_f.value or "").strip(),
+                "phone": normalize_phone(phone_f.value or ""),
+                "approval_status": status_dd.value or "approved",
+                "pin": (pin_f.value or "").strip(),
+            }
+            if is_edit and owner:
+                payload["owner_id"] = owner["id"]
+            await state.api.invoke("auth-pin", payload, state.access_token)
+            state.extra.pop("admin_subview", None)
+            state.extra.pop("admin_cache", None)
+            show_snack(state, "Owner saved!")
+            await render_admin_screen(state)
+        except Exception as exc:
+            show_api_error(state, exc)
+
+    save_btn.on_click = save
+
+    async def go_back() -> None:
+        state.extra.pop("admin_subview", None)
+        await render_admin_screen(state, from_bg=True)
+
+    body.controls = [card([ft.Text("Edit Owner" if is_edit else "Create Owner", size=18, weight=ft.FontWeight.BOLD, color=NAVY), name_f, prop_f, addr_f, phone_f, status_dd, pin_f, save_btn])]
+    mount_screen(state, make_appbar(state, "Owner Profile" if is_edit else "Create Owner", back_cb=go_back), body)
+
+
+async def _render_admin_tenant_form(
+    state: AppState,
+    active_owners: List[Dict[str, Any]],
+    tenant: Optional[Dict[str, Any]] = None,
+    members: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    is_edit = tenant is not None
+    owner_dd = ft.Dropdown(
+        label="Owner *",
+        value=active_owners[0]["id"] if active_owners else None,
+        options=[ft.DropdownOption(key=o["id"], text=f"{o['owner_code']} - {o['full_name']} ({o['property_name']})") for o in active_owners],
+        expand=True,
+    )
+    name_f = text_field("Tenant Full Name *", value=str(tenant.get("full_name", "")) if tenant else "")
+    room_f = text_field("Room Number", value=str(tenant.get("room_number", "")) if tenant else "")
+    phone_f = int_field("Mobile (Optional, 10 digits)", value=str(tenant.get("phone") or "") if tenant else "", max_length=10)
+    home_f = text_field("Hometown *", value=str(tenant.get("hometown", "")) if tenant else "")
+    last_f = text_field("Previous Address *", value=str(tenant.get("last_location", "")) if tenant else "")
+    aad_f = int_field("Aadhaar (12 digits) *", value=str(tenant.get("aadhaar_number", "")) if tenant else "", max_length=12)
+    em_name_f = text_field("Emergency Contact Name *", value=str(tenant.get("emergency_contact_name", "")) if tenant else "")
+    em_rel_f = text_field("Emergency Relation", value=str(tenant.get("emergency_contact_relation", "")) if tenant else "")
+    em_phone_f = int_field("Emergency Phone (10 digits) *", value=str(tenant.get("emergency_contact_phone", "")) if tenant else "", max_length=10)
+    rent_f = int_field("Monthly Rent *", value=str(int(float(tenant.get("monthly_rent") or 0))) if tenant else "0")
+    due_f = int_field("Rent Due Day (1-28) *", value=str(tenant.get("rent_due_day") or 1) if tenant else "1", max_length=2)
+    status_dd = ft.Dropdown(
+        label="Approval Status *",
+        value=str(tenant.get("approval_status", "approved")) if tenant else "approved",
+        options=[ft.DropdownOption(key="approved", text="Approved"), ft.DropdownOption(key="pending", text="Pending"), ft.DropdownOption(key="rejected", text="Rejected")],
+        expand=True,
+    )
+    pin_f = int_field("New 4-digit PIN (Optional)", max_length=4, password=True)
+    save_btn = ft.FilledButton(content="Save Tenant", bgcolor=GREEN, color="#FFFFFF")
+    body = scroll_col([])
+
+    def get_rules() -> List[FieldRule]:
+        rules = [
+            FieldRule("at_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter full name.", "नाम लिखें।"),
+            FieldRule("at_phone", phone_f, lambda: not (phone_f.value or "").strip() or len(normalize_phone(phone_f.value or "")) == 10, "If provided, mobile must be 10 digits.", "मोबाइल 10 अंकों का होना चाहिए।"),
+            FieldRule("at_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter hometown.", "गृहनगर लिखें।"),
+            FieldRule("at_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter previous address.", "पिछला पता लिखें।"),
+            FieldRule("at_aad", aad_f, lambda: len("".join(c for c in (aad_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar.", "12 अंकों का आधार डालें।"),
+            FieldRule("at_em_n", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन नाम लिखें।"),
+            FieldRule("at_em_p", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency phone.", "आपातकालीन 10 अंकों का नंबर डालें।"),
+            FieldRule("at_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent.", "मासिक किराया दर्ज करें।"),
+            FieldRule("at_due", due_f, lambda: (due_f.value or "").strip().isdigit() and 1 <= int((due_f.value or "").strip()) <= 28, "Due day 1-28.", "तारीख 1-28 रखें।"),
+            FieldRule("at_pin", pin_f, lambda: not (pin_f.value or "").strip() or (len((pin_f.value or "").strip()) == 4 and len(normalize_phone(phone_f.value or "")) == 10), "4-digit PIN also needs 10-digit mobile.", "पिन के लिए 10 अंकों का मोबाइल भी लिखें।"),
+        ]
+        if not is_edit:
+            rules.insert(0, FieldRule("at_ow", owner_dd, lambda: bool(owner_dd.value), "Select Owner.", "मालिक चुनें।"))
+        return rules
+
+    v = FormValidator(state, body, save_btn, GREEN, get_rules)
+    v.bind(owner_dd, name_f, phone_f, home_f, last_f, aad_f, em_name_f, em_phone_f, rent_f, due_f, pin_f)
+    v.refresh(update_page=False)
+
+    async def save(_e: ft.ControlEvent) -> None:
+        if not await v.validate_and_scroll():
+            return
+        try:
+            payload: Dict[str, Any] = {
+                "action": "admin_update_tenant" if is_edit else "admin_create_tenant",
+                "full_name": name_f.value.strip(),
+                "room_number": (room_f.value or "").strip(),
+                "phone": normalize_phone(phone_f.value or "") if (phone_f.value or "").strip() else "",
+                "hometown": home_f.value.strip(),
+                "last_location": last_f.value.strip(),
+                "aadhaar_number": "".join(c for c in (aad_f.value or "") if c.isdigit()),
+                "emergency_contact_name": em_name_f.value.strip(),
+                "emergency_contact_relation": (em_rel_f.value or "").strip(),
+                "emergency_contact_phone": normalize_phone(em_phone_f.value or ""),
+                "monthly_rent": parse_whole_number(rent_f.value or "0", "Monthly rent", minimum=0),
+                "rent_due_day": parse_whole_number(due_f.value or "1", "Due day", minimum=1, maximum=28),
+                "approval_status": status_dd.value or "approved",
+                "pin": (pin_f.value or "").strip(),
+            }
+            if is_edit and tenant:
+                payload["tenant_id"] = tenant["id"]
+            else:
+                payload["owner_id"] = owner_dd.value
+            await state.api.invoke("auth-pin", payload, state.access_token)
+            state.extra.pop("admin_subview", None)
+            state.extra.pop("admin_cache", None)
+            show_snack(state, "Tenant saved!")
+            await render_admin_screen(state)
+        except Exception as exc:
+            show_api_error(state, exc)
+
+    save_btn.on_click = save
+
+    async def go_back() -> None:
+        state.extra.pop("admin_subview", None)
+        await render_admin_screen(state, from_bg=True)
+
+    form_items: List[ft.Control] = [ft.Text("Edit Tenant" if is_edit else "Create Tenant", size=18, weight=ft.FontWeight.BOLD, color=NAVY)]
+    if not is_edit:
+        form_items.append(owner_dd)
+    form_items.extend([name_f, room_f, phone_f, home_f, last_f, aad_f, em_name_f, em_rel_f, em_phone_f, rent_f, due_f, status_dd, pin_f, save_btn])
+    items: List[ft.Control] = [card(form_items)]
+    if is_edit and members:
+        items.append(card([ft.Text(f"Co-Residents ({len(members)})", weight=ft.FontWeight.BOLD), *[ft.Text(f"• {m['full_name']} ({m.get('relation','')})", size=12) for m in members]]))
+    body.controls = items
+    mount_screen(state, make_appbar(state, "Tenant Profile" if is_edit else "Create Tenant", back_cb=go_back), body)
 
 
 async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
@@ -215,6 +455,28 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
             return
     elif not from_bg:
         _sync_admin_bg(state)
+
+    sub = state.extra.get("admin_subview")
+    if sub:
+        all_ows = [o for o in cache["owners"] if o.get("is_active", True)]
+        if sub == "create_owner":
+            await _render_admin_owner_form(state, None)
+            return
+        if sub == "create_tenant":
+            await _render_admin_tenant_form(state, all_ows, None, None)
+            return
+        if isinstance(sub, tuple) and sub[0] == "edit_owner":
+            ow = next((o for o in cache["owners"] if o["id"] == sub[1]), None)
+            if ow:
+                await _render_admin_owner_form(state, ow)
+                return
+        if isinstance(sub, tuple) and sub[0] == "edit_tenant":
+            tn = next((t_r for t_r in cache["tenants"] if t_r["id"] == sub[1]), None)
+            if tn:
+                mems = [m for m in cache["members"] if m["tenant_id"] == tn["id"]]
+                await _render_admin_tenant_form(state, all_ows, tn, mems)
+                return
+        state.extra.pop("admin_subview", None)
 
     raw_owners = cache["owners"]
     raw_tenants = cache["tenants"]
@@ -269,7 +531,24 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
         ],
     )
 
-    controls: List[ft.Control] = []
+    controls: List[ft.Control] = [
+        wrap_row(
+            [
+                ft.FilledButton(
+                    content="+ Create Owner",
+                    bgcolor=BLUE,
+                    color="#FFFFFF",
+                    on_click=lambda _: state.extra.update({"admin_subview": "create_owner"}) or state.page.run_task(render_admin_screen, state, True),
+                ),
+                ft.FilledButton(
+                    content="+ Create Tenant",
+                    bgcolor=GREEN,
+                    color="#FFFFFF",
+                    on_click=lambda _: state.extra.update({"admin_subview": "create_tenant"}) or state.page.run_task(render_admin_screen, state, True),
+                ),
+            ]
+        )
+    ]
 
     if state.admin_tab == 0:
         search_f = text_field("Search Owner, Tenant, Co-Resident, Room, Phone...", value=str(state.extra.get("admin_q", "")))
@@ -293,6 +572,16 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                     wrap_row(
                         [
                             ft.Text(f"Phone: {ow.get('phone')} • Tenants: {len(ow['tenants'])} • Payments: {len(ow['payments'])}", size=12, color=MUTED),
+                            ft.OutlinedButton(
+                                content="Edit Owner",
+                                on_click=lambda _e, oid=ow["id"]: state.extra.update({"admin_subview": ("edit_owner", oid)}) or state.page.run_task(render_admin_screen, state, True),
+                            ),
+                            ft.FilledButton(
+                                content="Impersonate",
+                                bgcolor=BLUE,
+                                color="#FFFFFF",
+                                on_click=lambda _e, oid=ow["id"]: state.page.run_task(_impersonate_user, state, "owner", oid),
+                            ),
                             ft.OutlinedButton(
                                 content=t("admin_remove_owner", lang),
                                 on_click=lambda _e, oid=ow["id"], lbl=f"{ow['full_name']} ({ow['owner_code']})": _confirm_deactivate_owner(state, oid, lbl),
@@ -351,6 +640,16 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                             [
                                 ft.Text(f"{ow['full_name']} ({ow['owner_code']})", weight=ft.FontWeight.BOLD, size=15),
                                 ft.OutlinedButton(
+                                    content="Edit Owner",
+                                    on_click=lambda _e, oid=ow["id"]: state.extra.update({"admin_subview": ("edit_owner", oid)}) or state.page.run_task(render_admin_screen, state, True),
+                                ),
+                                ft.FilledButton(
+                                    content="Impersonate",
+                                    bgcolor=BLUE,
+                                    color="#FFFFFF",
+                                    on_click=lambda _e, oid=ow["id"]: state.page.run_task(_impersonate_user, state, "owner", oid),
+                                ),
+                                ft.OutlinedButton(
                                     content=t("admin_remove_owner", lang),
                                     on_click=lambda _e, oid=ow["id"], lbl=f"{ow['full_name']} ({ow['owner_code']})": _confirm_deactivate_owner(state, oid, lbl),
                                 ),
@@ -359,10 +658,18 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                     ]
                 )
             )
-            t_ctrls: List[ft.Control] = [ft.Text(f"Tenants under {ow['full_name']} ({len(ow['tenants'])})", weight=ft.FontWeight.BOLD)]
-            for it in ow["tenants"]:
+            act_t = [it for it in ow["tenants"] if it.get("lifecycle_status") != "vacated"]
+            vac_t = [it for it in ow["tenants"] if it.get("lifecycle_status") == "vacated"]
+            t_ctrls: List[ft.Control] = [ft.Text(f"Active Tenants under {ow['full_name']} ({len(act_t)})", weight=ft.FontWeight.BOLD)]
+            for it in act_t:
                 t_ctrls.append(_tenant_tile(state, it, mem_by_t))
             controls.append(card(t_ctrls))
+            v_ctrls: List[ft.Control] = [ft.Text(f"Vacated Tenants ({len(vac_t)})", weight=ft.FontWeight.BOLD, color=RED)]
+            for it in vac_t:
+                v_ctrls.append(_tenant_tile(state, it, mem_by_t))
+            if not vac_t:
+                v_ctrls.append(ft.Text("No vacated tenants under this owner.", size=12, color=MUTED))
+            controls.append(card(v_ctrls))
             p_ctrls: List[ft.Control] = [ft.Text(f"Payments ({len(ow['payments'])})", weight=ft.FontWeight.BOLD)]
             for p in ow["payments"][:30]:
                 tn = t_map.get(p["tenant_id"], {}).get("full_name", "-")

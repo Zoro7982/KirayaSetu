@@ -49,6 +49,37 @@ async function cleanupStaleAuthUser(admin: any, email: string): Promise<void> {
   }
 }
 
+// deno-lint-ignore no-explicit-any
+async function requireAdminCaller(admin: any, req: Request): Promise<{ ok: true; userId: string } | { ok: false; resp: Response }> {
+  const authHeader = req.headers.get("Authorization") ?? "";
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!token) return { ok: false, resp: json({ error: "Missing authorization token" }, 401) };
+
+  const { data: userRes, error: userErr } = await admin.auth.getUser(token);
+  if (userErr || !userRes.user) return { ok: false, resp: json({ error: "Invalid session" }, 401) };
+  if (userRes.user.app_metadata?.role !== "admin") {
+    return { ok: false, resp: json({ error: "Only Admin can perform this action" }, 403) };
+  }
+  const { data: adminRec } = await admin.from("admins").select("id").eq("id", userRes.user.id).maybeSingle();
+  if (!adminRec) {
+    return { ok: false, resp: json({ error: "Admin record not found" }, 403) };
+  }
+  return { ok: true, userId: userRes.user.id };
+}
+
+// deno-lint-ignore no-explicit-any
+async function isPhoneUsedElsewhere(admin: any, phone: string, excludeOwnerId = "", excludeTenantId = ""): Promise<boolean> {
+  const [{ data: ows }, { data: tens }, { data: adms }] = await Promise.all([
+    admin.from("owners").select("id").eq("phone", phone),
+    admin.from("tenants").select("id").eq("phone", phone).eq("lifecycle_status", "active"),
+    admin.from("admins").select("id").eq("phone", phone),
+  ]);
+  if ((adms ?? []).length > 0) return true;
+  if ((ows ?? []).some((o: { id: string }) => o.id !== excludeOwnerId)) return true;
+  if ((tens ?? []).some((t: { id: string }) => t.id !== excludeTenantId)) return true;
+  return false;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -948,6 +979,334 @@ Deno.serve(async (req: Request) => {
 
       await admin.auth.admin.deleteUser(userRes.user.id);
       return json({ ok: true });
+    }
+
+    if (action === "admin_create_owner") {
+      const guard = await requireAdminCaller(admin, req);
+      if (!guard.ok) return guard.resp;
+
+      const phone = normalizePhone(body.phone);
+      const pin = String(body.pin ?? "").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const propertyName = String(body.property_name ?? "Rental Property").trim() || "Rental Property";
+      const propertyAddress = String(body.property_address ?? "").trim();
+      const approvalStatus = ["approved", "pending", "rejected"].includes(String(body.approval_status))
+        ? String(body.approval_status)
+        : "approved";
+
+      if (!fullName) return json({ error: "Full name is required" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number" }, 400);
+      if (!isValidPin(pin)) return json({ error: "PIN must be exactly 4 digits" }, 400);
+      if (await isPhoneUsedElsewhere(admin, phone)) {
+        return json({ error: "This mobile number is already used by an active account." }, 409);
+      }
+
+      const email = phoneToEmail(phone);
+      await cleanupStaleAuthUser(admin, email);
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email,
+        password: pinToPassword(pin),
+        email_confirm: true,
+        app_metadata: { role: "owner" },
+        user_metadata: { full_name: fullName, phone },
+      });
+      if (createErr || !created.user) {
+        return json({ error: createErr?.message ?? "Could not create owner auth user" }, 400);
+      }
+
+      const { data: ownerRow, error: ownerErr } = await admin
+        .from("owners")
+        .insert({
+          id: created.user.id,
+          full_name: fullName,
+          phone,
+          property_name: propertyName,
+          property_address: propertyAddress,
+          approval_status: approvalStatus,
+          is_active: true,
+        })
+        .select("*")
+        .single();
+      if (ownerErr) {
+        await admin.auth.admin.deleteUser(created.user.id);
+        return json({ error: ownerErr.message }, 400);
+      }
+      return json({ ok: true, owner: ownerRow });
+    }
+
+    if (action === "admin_update_owner") {
+      const guard = await requireAdminCaller(admin, req);
+      if (!guard.ok) return guard.resp;
+
+      const ownerId = String(body.owner_id ?? "").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const propertyName = String(body.property_name ?? "").trim();
+      const propertyAddress = String(body.property_address ?? "").trim();
+      const phone = normalizePhone(body.phone);
+      const newPin = String(body.pin ?? "").trim();
+      const approvalStatus = String(body.approval_status ?? "approved");
+
+      if (!ownerId || !fullName || !propertyName) return json({ error: "Owner ID, name, and property name are required" }, 400);
+      if (!isValidPhone(phone)) return json({ error: "Enter a valid 10-digit mobile number" }, 400);
+      if (newPin && !isValidPin(newPin)) return json({ error: "PIN must be exactly 4 digits" }, 400);
+      if (await isPhoneUsedElsewhere(admin, phone, ownerId, "")) {
+        return json({ error: "This mobile number is already used by another account." }, 409);
+      }
+
+      const email = phoneToEmail(phone);
+      await cleanupStaleAuthUser(admin, email);
+      const authUpdates: Record<string, unknown> = {
+        email,
+        email_confirm: true,
+        user_metadata: { full_name: fullName, phone },
+      };
+      if (newPin) authUpdates.password = pinToPassword(newPin);
+      const { error: authErr } = await admin.auth.admin.updateUserById(ownerId, authUpdates);
+      if (authErr) return json({ error: authErr.message }, 400);
+
+      const { data: updated, error: updErr } = await admin
+        .from("owners")
+        .update({
+          full_name: fullName,
+          property_name: propertyName,
+          property_address: propertyAddress,
+          phone,
+          approval_status: ["approved", "pending", "rejected"].includes(approvalStatus) ? approvalStatus : "approved",
+        })
+        .eq("id", ownerId)
+        .select("*")
+        .single();
+      if (updErr) return json({ error: updErr.message }, 400);
+      return json({ ok: true, owner: updated });
+    }
+
+    if (action === "admin_create_tenant") {
+      const guard = await requireAdminCaller(admin, req);
+      if (!guard.ok) return guard.resp;
+
+      const ownerId = String(body.owner_id ?? "").trim();
+      const fullName = String(body.full_name ?? "").trim();
+      const roomNumber = String(body.room_number ?? "").trim();
+      const phoneRaw = String(body.phone ?? "").trim();
+      const phone = phoneRaw ? normalizePhone(phoneRaw) : "";
+      const pin = String(body.pin ?? "").trim();
+      const hometown = String(body.hometown ?? "").trim();
+      const lastLocation = String(body.last_location ?? "").trim();
+      const aadhaarNumber = String(body.aadhaar_number ?? "").replace(/\D/g, "");
+      const emName = String(body.emergency_contact_name ?? "").trim();
+      const emRel = String(body.emergency_contact_relation ?? "").trim();
+      const emPhone = normalizePhone(body.emergency_contact_phone);
+      const monthlyRent = Number(body.monthly_rent ?? 0);
+      const rentDueDay = Math.min(28, Math.max(1, Number(body.rent_due_day ?? 1) || 1));
+      const approvalStatus = ["approved", "pending", "rejected"].includes(String(body.approval_status))
+        ? String(body.approval_status)
+        : "approved";
+
+      if (!ownerId || !fullName || !hometown || !lastLocation) {
+        return json({ error: "Owner, full name, hometown, and previous address are required" }, 400);
+      }
+      if (aadhaarNumber.length !== 12 || !isValidPhone(emPhone) || !emName) {
+        return json({ error: "12-digit Aadhaar and Emergency Contact (name + 10-digit phone) are required" }, 400);
+      }
+      if (phone && !isValidPhone(phone)) return json({ error: "Tenant phone must be 10 digits" }, 400);
+      if (pin && (!isValidPin(pin) || !phone)) return json({ error: "4-digit PIN also requires a 10-digit phone" }, 400);
+
+      let authUserId: string | null = null;
+      if (phone && pin) {
+        if (await isPhoneUsedElsewhere(admin, phone)) {
+          return json({ error: "This mobile number is already used by an active account." }, 409);
+        }
+        const email = phoneToEmail(phone);
+        await cleanupStaleAuthUser(admin, email);
+        const { data: created, error: cErr } = await admin.auth.admin.createUser({
+          email,
+          password: pinToPassword(pin),
+          email_confirm: true,
+          app_metadata: { role: "tenant" },
+          user_metadata: { full_name: fullName, phone },
+        });
+        if (cErr || !created.user) return json({ error: cErr?.message ?? "Could not create tenant auth user" }, 400);
+        authUserId = created.user.id;
+      }
+
+      const { data: tRow, error: tErr } = await admin
+        .from("tenants")
+        .insert({
+          owner_id: ownerId,
+          auth_user_id: authUserId,
+          is_literate: Boolean(authUserId),
+          created_by_owner: true,
+          full_name: fullName,
+          room_number: roomNumber,
+          phone: phone || null,
+          hometown,
+          last_location: lastLocation,
+          aadhaar_number: aadhaarNumber,
+          emergency_contact_name: emName,
+          emergency_contact_relation: emRel,
+          emergency_contact_phone: emPhone,
+          monthly_rent: Number.isFinite(monthlyRent) && monthlyRent >= 0 ? Math.trunc(monthlyRent) : 0,
+          rent_due_day: rentDueDay,
+          approval_status: approvalStatus,
+          lifecycle_status: "active",
+          is_active: true,
+        })
+        .select("*")
+        .single();
+      if (tErr) {
+        if (authUserId) await admin.auth.admin.deleteUser(authUserId).catch(() => null);
+        return json({ error: tErr.message }, 400);
+      }
+      return json({ ok: true, tenant: tRow });
+    }
+
+    if (action === "admin_update_tenant") {
+      const guard = await requireAdminCaller(admin, req);
+      if (!guard.ok) return guard.resp;
+
+      const tenantId = String(body.tenant_id ?? "").trim();
+      if (!tenantId) return json({ error: "tenant_id is required" }, 400);
+
+      const { data: existing, error: exErr } = await admin.from("tenants").select("*").eq("id", tenantId).single();
+      if (exErr || !existing) return json({ error: "Tenant not found" }, 404);
+
+      const fullName = String(body.full_name ?? existing.full_name).trim();
+      const roomNumber = String(body.room_number ?? existing.room_number ?? "").trim();
+      const phoneRaw = String(body.phone ?? "").trim();
+      const phone = phoneRaw ? normalizePhone(phoneRaw) : null;
+      const newPin = String(body.pin ?? "").trim();
+      const hometown = String(body.hometown ?? existing.hometown).trim();
+      const lastLocation = String(body.last_location ?? existing.last_location).trim();
+      const aadhaarNumber = String(body.aadhaar_number ?? existing.aadhaar_number).replace(/\D/g, "");
+      const secType = String(body.secondary_id_type ?? "").trim() || null;
+      const secNum = String(body.secondary_id_number ?? "").trim();
+      const emName = String(body.emergency_contact_name ?? existing.emergency_contact_name).trim();
+      const emRel = String(body.emergency_contact_relation ?? "").trim();
+      const emPhone = normalizePhone(body.emergency_contact_phone ?? existing.emergency_contact_phone);
+      const monthlyRent = Number(body.monthly_rent ?? existing.monthly_rent ?? 0);
+      const rentDueDay = Math.min(28, Math.max(1, Number(body.rent_due_day ?? existing.rent_due_day ?? 1) || 1));
+      const approvalStatus = ["approved", "pending", "rejected"].includes(String(body.approval_status))
+        ? String(body.approval_status)
+        : existing.approval_status;
+
+      if (!fullName || !hometown || !lastLocation || aadhaarNumber.length !== 12 || !isValidPhone(emPhone) || !emName) {
+        return json({ error: "Required tenant fields, 12-digit Aadhaar, or 10-digit emergency phone invalid." }, 400);
+      }
+      if (phone !== null && !isValidPhone(phone)) return json({ error: "Tenant phone must be 10 digits" }, 400);
+      if (newPin && (!isValidPin(newPin) || !phone)) return json({ error: "4-digit PIN also requires a 10-digit phone" }, 400);
+
+      if (phone && existing.lifecycle_status === "active" && (await isPhoneUsedElsewhere(admin, phone, "", tenantId))) {
+        return json({ error: "This mobile number is already active on another account." }, 409);
+      }
+
+      let authUserId: string | null = existing.auth_user_id;
+      if (existing.lifecycle_status === "active") {
+        if (authUserId && phone) {
+          const email = phoneToEmail(phone);
+          await cleanupStaleAuthUser(admin, email);
+          const authUpd: Record<string, unknown> = { email, email_confirm: true, user_metadata: { full_name: fullName, phone } };
+          if (newPin) authUpd.password = pinToPassword(newPin);
+          const { error: uErr } = await admin.auth.admin.updateUserById(authUserId, authUpd);
+          if (uErr) return json({ error: uErr.message }, 400);
+        } else if (!authUserId && phone && newPin) {
+          const email = phoneToEmail(phone);
+          await cleanupStaleAuthUser(admin, email);
+          const { data: created, error: cErr } = await admin.auth.admin.createUser({
+            email,
+            password: pinToPassword(newPin),
+            email_confirm: true,
+            app_metadata: { role: "tenant" },
+            user_metadata: { full_name: fullName, phone },
+          });
+          if (cErr || !created.user) return json({ error: cErr?.message ?? "Failed to create login" }, 400);
+          authUserId = created.user.id;
+        }
+      }
+
+      const { data: updated, error: updErr } = await admin
+        .from("tenants")
+        .update({
+          auth_user_id: authUserId,
+          full_name: fullName,
+          room_number: roomNumber,
+          phone,
+          hometown,
+          last_location: lastLocation,
+          aadhaar_number: aadhaarNumber,
+          secondary_id_type: secType,
+          secondary_id_number: secNum,
+          emergency_contact_name: emName,
+          emergency_contact_relation: emRel,
+          emergency_contact_phone: emPhone,
+          monthly_rent: Number.isFinite(monthlyRent) && monthlyRent >= 0 ? Math.trunc(monthlyRent) : 0,
+          rent_due_day: rentDueDay,
+          approval_status: approvalStatus,
+        })
+        .eq("id", tenantId)
+        .select("*")
+        .single();
+      if (updErr) return json({ error: updErr.message }, 400);
+      return json({ ok: true, tenant: updated });
+    }
+
+    if (action === "admin_impersonate") {
+      const guard = await requireAdminCaller(admin, req);
+      if (!guard.ok) return guard.resp;
+
+      const targetRole = String(body.target_role ?? "").trim();
+      const targetId = String(body.target_id ?? "").trim();
+      if (!["owner", "tenant"].includes(targetRole) || !targetId) {
+        return json({ error: "target_role (owner/tenant) and target_id are required" }, 400);
+      }
+
+      let authUid = "";
+      let label = "";
+      if (targetRole === "owner") {
+        const { data: ow } = await admin.from("owners").select("id, full_name, owner_code, is_active").eq("id", targetId).maybeSingle();
+        if (!ow) return json({ error: "Owner not found" }, 404);
+        if (!ow.is_active) return json({ error: "Cannot impersonate a Non-Active owner. Restore them first." }, 400);
+        authUid = ow.id;
+        label = `${ow.full_name} (${ow.owner_code})`;
+      } else {
+        const { data: tn } = await admin.from("tenants").select("id, auth_user_id, full_name, tenant_code, lifecycle_status").eq("id", targetId).maybeSingle();
+        if (!tn) return json({ error: "Tenant not found" }, 404);
+        if (tn.lifecycle_status !== "active") {
+          return json({ error: "Only active tenants with login access can be impersonated." }, 400);
+        }
+        if (!tn.auth_user_id) {
+          return json({ error: "This tenant has no login account yet. Set a phone & 4-digit PIN in Edit Profile first." }, 400);
+        }
+        authUid = tn.auth_user_id;
+        label = `${tn.full_name} (${tn.tenant_code})`;
+      }
+
+      const { data: targetUserRes, error: tuErr } = await admin.auth.admin.getUserById(authUid);
+      if (tuErr || !targetUserRes.user?.email) {
+        return json({ error: tuErr?.message ?? "Target auth user not found" }, 404);
+      }
+
+      const { data: linkData, error: linkErr } = await admin.auth.admin.generateLink({
+        type: "magiclink",
+        email: targetUserRes.user.email,
+      });
+      if (linkErr || !linkData?.properties?.hashed_token) {
+        return json({ error: linkErr?.message ?? "Could not generate impersonation token" }, 500);
+      }
+
+      const { data: verified, error: verErr } = await pub.auth.verifyOtp({
+        token_hash: linkData.properties.hashed_token,
+        type: "email",
+      });
+      if (verErr || !verified.session) {
+        return json({ error: verErr?.message ?? "Failed to create impersonation session" }, 500);
+      }
+
+      return json({
+        ok: true,
+        role: targetRole,
+        label,
+        session: verified.session,
+      });
     }
 
     return json({ error: `Unknown action: ${action}` }, 400);

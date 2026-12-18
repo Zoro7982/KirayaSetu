@@ -16,6 +16,11 @@
   </div>
 </div>
 
+<div class="inline-actions" style="margin-bottom:14px;">
+  <a href="/admin/owners/new" class="btn btn-primary btn-sm">{{ t('admin_create_owner') }}</a>
+  <a href="/admin/tenants/new" class="btn btn-success btn-sm">{{ t('admin_create_tenant') }}</a>
+</div>
+
 {% if tab == 'approvals' %}
 <div class="card">
   <h2 class="card-title">{{ 'मालिक मंज़ूरी कतार (Approval Queue)' if lang == 'hi' else 'Owner Approval Queue' }} ({{ pending_owners|length }})</h2>
@@ -171,6 +176,12 @@
     </div>
     <div class="inline-actions">
       <span class="badge badge-{{ selected_owner.approval_status }}">{{ t('status_' ~ selected_owner.approval_status) }}</span>
+      <a href="/admin/owners/{{ selected_owner.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
+      <form method="post" action="/admin/impersonate" style="margin:0;">
+        <input type="hidden" name="target_role" value="owner">
+        <input type="hidden" name="target_id" value="{{ selected_owner.id }}">
+        <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
+      </form>
       <button type="button" class="btn btn-danger btn-sm"
               onclick="openAdminActionModal('/admin/owners/{{ selected_owner.id }}/deactivate', '{{ selected_owner.full_name|e }} ({{ selected_owner.owner_code|e }})', '{{ t('admin_remove_owner_btn')|e }}', '{{ t('admin_remove_owner_warning')|e }}', '{{ t('admin_confirm_remove_owner_btn')|e }}', '/admin?tab=non_active', 'owner-{{ selected_owner.id }}')">
         {{ t('admin_remove_owner_btn') }}
@@ -179,11 +190,11 @@
   </div>
 
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ t('nav_tenants') }} ({{ selected_owner.tenants|length }})</h4>
-  {% if not selected_owner.tenants %}
-    <p class="muted">{{ 'इस मालिक के पास अभी कोई किरायेदार नहीं है।' if lang == 'hi' else 'No tenants under this owner yet.' }}</p>
+  <h4 style="margin:0 0 8px 0;">{{ t('nav_tenants') }} ({{ selected_owner.active_tenants|length }})</h4>
+  {% if not selected_owner.active_tenants %}
+    <p class="muted">{{ 'इस मालिक के पास अभी कोई सक्रिय किरायेदार नहीं है।' if lang == 'hi' else 'No active tenants under this owner.' }}</p>
   {% endif %}
-  {% for item in selected_owner.tenants %}
+  {% for item in selected_owner.active_tenants %}
   <details class="tenant-item" style="margin-bottom:8px;" data-optimistic-id="tenant-{{ item.id }}">
     <summary style="cursor:pointer;list-style:none;">
       <div class="row-between">
@@ -221,7 +232,56 @@
           {% endfor %}
         </ul>
       {% endif %}
-      <div style="margin-top:10px;">
+      <div class="inline-actions" style="margin-top:10px;">
+        <a href="/admin/tenants/{{ item.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
+        {% if item.auth_user_id %}
+        <form method="post" action="/admin/impersonate" style="margin:0;">
+          <input type="hidden" name="target_role" value="tenant">
+          <input type="hidden" name="target_id" value="{{ item.id }}">
+          <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
+        </form>
+        {% endif %}
+        <button type="button" class="btn btn-danger btn-sm"
+                onclick="openAdminDeleteModal('{{ item.id }}', '{{ item.full_name|e }} ({{ item.tenant_code|e }})', '/admin?tab=by_owner&owner_id={{ selected_owner.id }}')">
+          {{ t('admin_delete_tenant_btn') }}
+        </button>
+      </div>
+    </div>
+  </details>
+  {% endfor %}
+
+  <hr class="divider">
+  <h4 style="margin:0 0 8px 0;">{{ t('nav_old_tenants') }} ({{ selected_owner.vacated_tenants|length }})</h4>
+  {% if not selected_owner.vacated_tenants %}
+    <p class="muted">{{ 'इस मालिक के पास कोई खाली किया किरायेदार नहीं है।' if lang == 'hi' else 'No vacated tenants under this owner.' }}</p>
+  {% endif %}
+  {% for item in selected_owner.vacated_tenants %}
+  <details class="tenant-item" style="margin-bottom:8px;background:#fffaf9;border-color:#f4c7c3;" data-optimistic-id="tenant-{{ item.id }}">
+    <summary style="cursor:pointer;list-style:none;">
+      <div class="row-between">
+        <div>
+          <strong style="font-size:16px;color:#0b2545;">{{ item.full_name }}</strong>
+          <span class="muted">({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})</span>
+          <div class="muted" style="font-size:13px;">
+            {{ t('mobile_number') }}: {{ item.phone or '-' }} &bull;
+            {{ 'खाली तिथि:' if lang == 'hi' else 'Vacated:' }} {{ (item.vacated_at or '')[:10] }}
+          </div>
+        </div>
+        <span class="badge badge-rejected">{{ 'Vacated' if lang == 'en' else 'खाली' }}</span>
+      </div>
+    </summary>
+    <hr class="divider">
+    <div class="muted" style="font-size:14px;">
+      <div><strong>{{ t('hometown') }}:</strong> {{ item.hometown }} &bull; <strong>{{ t('last_location') }}:</strong> {{ item.last_location }}</div>
+      <div><strong>{{ t('aadhaar_number') }}:</strong> {{ item.aadhaar_number }}
+        {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+      </div>
+      <div class="inline-actions" style="margin-top:10px;">
+        <form method="post" action="/admin/tenants/{{ item.id }}/restore" style="margin:0;">
+          <input type="hidden" name="redirect_to" value="/admin?tab=by_owner&owner_id={{ selected_owner.id }}">
+          <button type="submit" class="btn btn-success btn-sm">{{ t('restore_tenant_btn') }}</button>
+        </form>
+        <a href="/admin/tenants/{{ item.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
         <button type="button" class="btn btn-danger btn-sm"
                 onclick="openAdminDeleteModal('{{ item.id }}', '{{ item.full_name|e }} ({{ item.tenant_code|e }})', '/admin?tab=by_owner&owner_id={{ selected_owner.id }}')">
           {{ t('admin_delete_tenant_btn') }}
@@ -382,6 +442,12 @@
         </div>
       </div>
       <div class="inline-actions">
+        <a href="/admin/owners/{{ ow.id }}/edit" onclick="event.stopPropagation();" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
+        <form method="post" action="/admin/impersonate" onclick="event.stopPropagation();" style="margin:0;">
+          <input type="hidden" name="target_role" value="owner">
+          <input type="hidden" name="target_id" value="{{ ow.id }}">
+          <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
+        </form>
         <button type="button" class="btn btn-outline btn-sm" style="color:#c5221f;border-color:#f4b8b5;"
                 onclick="event.preventDefault(); event.stopPropagation(); openAdminActionModal('/admin/owners/{{ ow.id }}/deactivate', '{{ ow.full_name|e }} ({{ ow.owner_code|e }})', '{{ t('admin_remove_owner_btn')|e }}', '{{ t('admin_remove_owner_warning')|e }}', '{{ t('admin_confirm_remove_owner_btn')|e }}', '/admin?tab=all', 'owner-{{ ow.id }}')">
           {{ t('admin_remove_owner_btn') }}
@@ -409,7 +475,9 @@
             {{ t('total_occupants_owner_pov') }}: <strong>{{ item.occupants_count }}</strong>
           </div>
         </div>
-        <span class="badge badge-{{ item.approval_status }}">{{ t('status_' ~ item.approval_status) }}</span>
+        <span class="badge badge-{{ 'rejected' if item.lifecycle_status == 'vacated' else item.approval_status }}">
+          {{ 'Vacated' if item.lifecycle_status == 'vacated' and lang == 'en' else ('खाली' if item.lifecycle_status == 'vacated' else t('status_' ~ item.approval_status)) }}
+        </span>
       </div>
     </summary>
     <hr class="divider">
@@ -433,7 +501,20 @@
           {% endfor %}
         </ul>
       {% endif %}
-      <div style="margin-top:10px;">
+      <div class="inline-actions" style="margin-top:10px;">
+        <a href="/admin/tenants/{{ item.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
+        {% if item.lifecycle_status == 'vacated' %}
+        <form method="post" action="/admin/tenants/{{ item.id }}/restore" style="margin:0;">
+          <input type="hidden" name="redirect_to" value="/admin?tab=all">
+          <button type="submit" class="btn btn-success btn-sm">{{ t('restore_tenant_btn') }}</button>
+        </form>
+        {% elif item.auth_user_id %}
+        <form method="post" action="/admin/impersonate" style="margin:0;">
+          <input type="hidden" name="target_role" value="tenant">
+          <input type="hidden" name="target_id" value="{{ item.id }}">
+          <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
+        </form>
+        {% endif %}
         <button type="button" class="btn btn-danger btn-sm"
                 onclick="openAdminDeleteModal('{{ item.id }}', '{{ item.full_name|e }} ({{ item.tenant_code|e }})', '/admin?tab=all')">
           {{ t('admin_delete_tenant_btn') }}

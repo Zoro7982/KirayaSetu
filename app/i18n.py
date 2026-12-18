@@ -237,6 +237,15 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Warning: Your unapproved profile, uploaded documents, and login account will be permanently deleted so you can register again under a different Owner ID. Continue?",
         "hi": "चेतावनी: आपकी लंबित/अस्वीकृत प्रोफ़ाइल, अपलोड दस्तावेज़ और लॉग इन खाता हटा दिया जाएगा ताकि आप नए मकान मालिक आईडी से फिर से पंजीकरण कर सकें। क्या आप आगे बढ़ना चाहते हैं?",
     },
+    "vacated_readonly_msg": {
+        "en": "This tenant has vacated. Profile editing, rent updates, and transactions are disabled; you can view records or delete the tenant below.",
+        "hi": "यह किरायेदार कमरा खाली कर चुके हैं। प्रोफ़ाइल बदलना या नया लेनदेन जोड़ना बंद है; आप केवल रिकॉर्ड पढ़ सकते हैं या नीचे से खाता हटा सकते हैं।",
+    },
+    "admin_create_owner": {"en": "+ Create Owner", "hi": "+ नया मकान मालिक बनाएँ"},
+    "admin_create_tenant": {"en": "+ Create Tenant", "hi": "+ नया किरायेदार बनाएँ"},
+    "admin_edit_profile": {"en": "View / Edit Profile", "hi": "प्रोफ़ाइल देखें / बदलें"},
+    "admin_impersonate": {"en": "Impersonate User", "hi": "यूज़र के रूप में खोलें"},
+    "admin_return_to_admin": {"en": "Exit Impersonation (Back to Admin)", "hi": "एडमिन पैनल पर वापस जाएँ"},
 }
 
 

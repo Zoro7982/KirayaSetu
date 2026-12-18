@@ -15,6 +15,7 @@ from app.i18n import get_lang
 from app.supabase_client import SupabaseError, db
 
 SESSION_COOKIE = "ks_session"
+ADMIN_BACKUP_COOKIE = "ks_admin_backup"
 LANG_COOKIE = "ks_lang"
 FLASH_COOKIE = "ks_flash"
 
@@ -80,6 +81,45 @@ def set_session_cookies(response: Response, session: Dict[str, Any], role: str) 
 
 def clear_session_cookies(response: Response) -> None:
     response.delete_cookie(SESSION_COOKIE, path="/")
+
+
+def set_admin_backup_cookie(
+    response: Response,
+    admin_user: CurrentUser,
+    target_role: str,
+    target_label: str,
+) -> None:
+    payload = {
+        "access_token": admin_user.access_token,
+        "refresh_token": admin_user.refresh_token,
+        "expires_at": admin_user.expires_at,
+        "user_id": admin_user.user_id,
+        "target_role": target_role,
+        "target_label": target_label,
+    }
+    response.set_cookie(
+        key=ADMIN_BACKUP_COOKIE,
+        value=encode_signed_cookie(payload),
+        httponly=True,
+        samesite="lax",
+        secure=get_settings().is_production,
+        max_age=60 * 60 * 4,
+        path="/",
+    )
+
+
+def get_admin_backup(request: Request) -> Optional[Dict[str, Any]]:
+    raw = request.cookies.get(ADMIN_BACKUP_COOKIE)
+    if not raw:
+        return None
+    data = decode_signed_cookie(raw)
+    if not data or not data.get("access_token") or not data.get("user_id"):
+        return None
+    return data
+
+
+def clear_admin_backup_cookie(response: Response) -> None:
+    response.delete_cookie(ADMIN_BACKUP_COOKIE, path="/")
 
 
 def set_flash(response: Response, kind: str, message_en: str, message_hi: str = "") -> None:

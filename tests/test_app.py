@@ -224,3 +224,47 @@ def test_vacate_approval_guard_rent_messages_and_android_back():
     assert "Room vacate option is only available after" in app_main_src
     assert "on_confirm_pop" in and_main
     assert "confirm_pop(False)" in and_main
+
+
+def test_admin_edit_create_impersonate_and_vacated_readonly():
+    client = TestClient(app)
+    for path in (
+        "/admin/owners/new",
+        "/admin/owners/00000000-0000-0000-0000-000000000001/edit",
+        "/admin/tenants/new",
+        "/admin/tenants/00000000-0000-0000-0000-000000000001/edit",
+    ):
+        resp = client.get(path, follow_redirects=False)
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/ks-admin"
+
+    resp_imp = client.post("/admin/impersonate", data={"target_role": "owner", "target_id": "o1"}, follow_redirects=False)
+    assert resp_imp.status_code == 303
+    assert resp_imp.headers["location"] == "/ks-admin"
+
+    resp_co = client.post(
+        "/admin/owners/new",
+        data={"full_name": "X", "property_name": "P", "phone": "9000000001", "pin": "1234"},
+        follow_redirects=False,
+    )
+    assert resp_co.status_code == 303
+    assert resp_co.headers["location"] == "/ks-admin"
+
+    resp_stop = client.post("/admin/stop-impersonate", follow_redirects=False)
+    assert resp_stop.status_code == 303
+    assert resp_stop.headers["location"] == "/ks-admin"
+
+    mig11 = (BASE_DIR / "supabase" / "migrations" / "0011_admin_full_control_and_auth_prep.sql").read_text(encoding="utf-8")
+    assert "v_row.lifecycle_status = 'vacated'" in mig11
+    assert "auth_provider text" in mig11
+    assert "rent_history_admin_insert" in mig11
+
+    o_det = (BASE_DIR / "templates" / "owner" / "tenant_detail.html").read_text(encoding="utf-8")
+    assert "vacated_readonly_msg" in o_det
+    assert "tenant.lifecycle_status == 'active'" in o_det
+
+    adm_tpl = (BASE_DIR / "templates" / "admin" / "dashboard.html").read_text(encoding="utf-8")
+    assert "/admin/owners/new" in adm_tpl
+    assert "/admin/tenants/new" in adm_tpl
+    assert "/admin/impersonate" in adm_tpl
+    assert "vacated_tenants" in adm_tpl
