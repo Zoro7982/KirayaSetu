@@ -36,6 +36,113 @@ def _is_valid_email(val: str) -> bool:
     return "@" in s and "." in s.split("@")[-1] and not s.endswith("@kirayasetu.in")
 
 
+async def _fetch_public_owners(state: AppState) -> List[Dict[str, Any]]:
+    """Fetch approved, active owners via auth-pin check_bootstrap (anon-safe)."""
+    try:
+        boot = await state.api.invoke("auth-pin", {"action": "check_bootstrap"})
+        rows = boot.get("owners") or []
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict) and r.get("owner_code")]
+    except Exception:
+        pass
+    return []
+
+
+def _owner_option_text(o: Dict[str, Any]) -> str:
+    code = str(o.get("owner_code") or "").strip()
+    prop = str(o.get("property_name") or "").strip()
+    name = str(o.get("full_name") or "").strip()
+    if prop and name:
+        return f"{code} — {prop} ({name})"
+    return f"{code} — {prop or name}".strip(" —")
+
+
+async def _build_owner_picker(
+    state: AppState,
+    lang: str,
+    on_updated: Optional[Callable[[], Any]] = None,
+) -> tuple[ft.Dropdown, ft.Row, ft.Text]:
+    """Build an anon-safe Owner ID dropdown with live selected-owner info and reload button."""
+    owners = await _fetch_public_owners(state)
+    owners_by_code: Dict[str, Dict[str, Any]] = {str(o["owner_code"]): o for o in owners}
+
+    owner_dd = ft.Dropdown(
+        label=t("select_owner", lang),
+        hint_text="Tap to choose Owner ID" if lang == "en" else "मकान मालिक चुनने के लिए टैप करें",
+        options=[ft.DropdownOption(key=str(o["owner_code"]), text=_owner_option_text(o)) for o in owners],
+        value=str(owners[0]["owner_code"]) if owners else None,
+        expanded_insets=ft.Padding.zero,
+        menu_height=280,
+        enable_search=False,
+        editable=False,
+        expand=True,
+    )
+    owner_info_txt = ft.Text(size=12, color=BLUE if owners else RED)
+
+    def sync_info() -> None:
+        sel = owners_by_code.get(str(owner_dd.value or ""))
+        if sel:
+            owner_info_txt.value = (
+                f"चयनित मकान मालिक: {_owner_option_text(sel)}"
+                if lang == "hi"
+                else f"Selected Owner: {_owner_option_text(sel)}"
+            )
+            owner_info_txt.color = BLUE
+        elif owners:
+            owner_info_txt.value = (
+                "कृपया सूची से मकान मालिक चुनें।"
+                if lang == "hi"
+                else "Tap the box above to select your Property Owner."
+            )
+            owner_info_txt.color = MUTED
+        else:
+            owner_info_txt.value = (
+                "मकान मालिक सूची लोड नहीं हो सकी। रीलोड दबाएं।"
+                if lang == "hi"
+                else "Could not load owners list. Tap reload beside the box."
+            )
+            owner_info_txt.color = RED
+
+    sync_info()
+
+    async def reload_owners(_e: ft.ControlEvent) -> None:
+        fresh = await _fetch_public_owners(state)
+        owners.clear()
+        owners.extend(fresh)
+        owners_by_code.clear()
+        for o in owners:
+            owners_by_code[str(o["owner_code"])] = o
+        owner_dd.options = [
+            ft.DropdownOption(key=str(o["owner_code"]), text=_owner_option_text(o))
+            for o in owners
+        ]
+        if owners and (not owner_dd.value or owner_dd.value not in owners_by_code):
+            owner_dd.value = str(owners[0]["owner_code"])
+        sync_info()
+        if on_updated:
+            on_updated()
+        else:
+            state.page.update()
+        if not owners:
+            show_snack(state, "Could not load approved owners. Check internet connection.", is_error=True)
+
+    owner_dd.on_select = lambda _e: (sync_info(), state.page.update())
+    owner_row = ft.Row(
+        spacing=6,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        controls=[
+            owner_dd,
+            ft.IconButton(
+                icon=ft.Icons.REFRESH,
+                tooltip="Reload owners",
+                icon_color=NAVY,
+                on_click=lambda e: state.page.run_task(reload_owners, e),
+            ),
+        ],
+    )
+    return owner_dd, owner_row, owner_info_txt
+
+
 def _fmt_lock(secs: int) -> str:
     h = secs // 3600
     m = (secs % 3600) // 60
@@ -422,25 +529,11 @@ async def render_register_tenant_screen(
     open_complete_google: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
 ) -> None:
     lang = state.lang
-    owners = []
-    try:
-        owners = await state.api.select(
-            "owners",
-            None,
-            {"approval_status": "eq.approved", "is_active": "eq.true", "select": "id,owner_code,property_name,full_name", "order": "created_at.asc"},
-        )
-    except Exception:
-        pass
-
-    owner_opts = [
-        ft.DropdownOption(key=o["owner_code"], text=f"{o['owner_code']} - {o['property_name']} ({o['full_name']})")
-        for o in owners
-    ]
-    owner_dd = ft.Dropdown(
-        label=t("select_owner", lang),
-        options=owner_opts,
-        value=owners[0]["owner_code"] if owners else None,
-        expand=True,
+    validator_holder: Dict[str, Optional[FormValidator]] = {"v": None}
+    owner_dd, owner_row, owner_info_txt = await _build_owner_picker(
+        state,
+        lang,
+        on_updated=lambda: validator_holder["v"].refresh(update_page=True) if validator_holder["v"] else state.page.update(),
     )
     name_f = text_field(t("full_name", lang) + " *")
     phone_f = int_field(t("mobile", lang) + " *", max_length=10)
@@ -482,6 +575,7 @@ async def render_register_tenant_screen(
             FieldRule("rt_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 6, "Password must be at least 6 characters.", "पासवर्ड कम से कम 6 अक्षरों का हो।"),
         ],
     )
+    validator_holder["v"] = validator
     validator.bind(owner_dd, name_f, phone_f, email_f, pwd_f)
     validator.refresh(update_page=False)
 
@@ -521,7 +615,8 @@ async def render_register_tenant_screen(
             ft.Text(t("register_tenant", lang), size=18, weight=ft.FontWeight.BOLD, color=NAVY),
             google_btn,
             ft.Row(alignment=ft.MainAxisAlignment.CENTER, controls=[ft.Text("— OR —", size=12, color=MUTED)]),
-            owner_dd,
+            owner_row,
+            owner_info_txt,
             name_f,
             phone_f,
             email_f,
@@ -908,15 +1003,6 @@ async def render_complete_google_screen(
     lang = state.lang
     sess = payload.get("session") or {}
     g_token = str(sess.get("access_token") or "")
-    owners = []
-    try:
-        owners = await state.api.select(
-            "owners",
-            None,
-            {"approval_status": "eq.approved", "is_active": "eq.true", "select": "id,owner_code,property_name,full_name", "order": "created_at.asc"},
-        )
-    except Exception:
-        pass
 
     role_dd = ft.Dropdown(
         label="I am registering as",
@@ -925,28 +1011,27 @@ async def render_complete_google_screen(
             ft.DropdownOption(key="owner", text="Property Owner"),
         ],
         value="tenant",
+        expanded_insets=ft.Padding.zero,
+        enable_search=False,
+        editable=False,
         expand=True,
     )
     name_f = text_field(t("full_name", lang) + " *", value=str(payload.get("full_name") or ""))
     phone_f = int_field(t("mobile", lang) + " *", max_length=10)
-    owner_dd = ft.Dropdown(
-        label=t("select_owner", lang),
-        options=[ft.DropdownOption(key=o["owner_code"], text=f"{o['owner_code']} - {o['property_name']}") for o in owners],
-        value=owners[0]["owner_code"] if owners else None,
-        expand=True,
-    )
+    owner_dd, owner_row, owner_info_txt = await _build_owner_picker(state, lang)
     prop_f = text_field(t("property_name", lang) + " *", visible=False)
     addr_f = text_field(t("property_addr", lang), multiline=True, visible=False)
     busy = ft.ProgressBar(visible=False)
 
     def on_role_change(_e: ft.ControlEvent) -> None:
         is_owner = role_dd.value == "owner"
-        owner_dd.visible = not is_owner
+        owner_row.visible = not is_owner
+        owner_info_txt.visible = not is_owner
         prop_f.visible = is_owner
         addr_f.visible = is_owner
         state.page.update()
 
-    role_dd.on_change = on_role_change
+    role_dd.on_select = on_role_change
 
     async def finish(_e: ft.ControlEvent) -> None:
         nm = (name_f.value or "").strip()
@@ -998,7 +1083,8 @@ async def render_complete_google_screen(
                     role_dd,
                     name_f,
                     phone_f,
-                    owner_dd,
+                    owner_row,
+                    owner_info_txt,
                     prop_f,
                     addr_f,
                     busy,

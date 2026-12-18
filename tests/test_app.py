@@ -436,3 +436,63 @@ def test_deleted_or_missing_user_shows_register_prompt_not_lockout(monkeypatch):
     assert resp.status_code == 303
     assert resp.headers["location"] == "/login?register=1"
     assert LOCKOUT_COOKIE not in resp.cookies
+
+
+def test_admin_optimistic_tenant_review_and_android_owner_picker(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+    from app.supabase_client import SupabaseError
+
+    app_js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert "new FormData(form, e.submitter)" in app_js
+    assert '"X-Requested-With": "fetch"' in app_js
+
+    auth_views_py = (BASE_DIR / "android_app" / "auth_views.py").read_text(encoding="utf-8")
+    assert 'select(\n            "owners",\n            None' not in auth_views_py
+    assert 'select("owners", None' not in auth_views_py
+    assert '"action": "check_bootstrap"' in auth_views_py
+    assert "role_dd.on_change" not in auth_views_py
+    assert "role_dd.on_select" in auth_views_py
+
+    captured = {}
+
+    async def fake_rpc(fn_name: str, access_token: str, params: dict):
+        captured["fn"] = fn_name
+        captured["params"] = params
+        if params.get("p_tenant_id") == "fail-tenant":
+            raise SupabaseError("RPC denied", 403, "अस्वीकृत")
+        return {"id": params.get("p_tenant_id"), "approval_status": "approved"}
+
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+
+    admin_cookie = encode_signed_cookie({
+        "access_token": "tok_admin",
+        "refresh_token": "ref_admin",
+        "role": "admin",
+        "user_id": "admin-1",
+        "email": "admin@kirayasetu.in",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, admin_cookie)
+
+    ok_resp = client.post(
+        "/admin/tenants/ten-123/review",
+        data={"decision": "approve", "note": "Verified"},
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["ok"] is True
+    assert captured["fn"] == "owner_review_tenant"
+    assert captured["params"] == {"p_tenant_id": "ten-123", "p_decision": "approve", "p_note": "Verified"}
+
+    err_resp = client.post(
+        "/admin/tenants/fail-tenant/review",
+        data={"decision": "approve", "note": ""},
+        headers={"X-Requested-With": "fetch"},
+    )
+    assert err_resp.status_code == 403
+    assert err_resp.json()["ok"] is False
+    assert "RPC denied" in err_resp.json()["error"]

@@ -624,16 +624,32 @@
       var lang = document.documentElement.lang === "hi" ? "hi" : "en";
       showBgToast(lang === "hi" ? "बदलाव सेव हो रहा है..." : "Updated! Syncing in background...", false);
 
+      var fd;
+      try {
+        fd = e.submitter ? new FormData(form, e.submitter) : new FormData(form);
+      } catch (_err) {
+        fd = new FormData(form);
+      }
+      if (e.submitter && e.submitter.name && !fd.has(e.submitter.name)) {
+        fd.append(e.submitter.name, e.submitter.value || "");
+      }
+
       fetch(form.action, {
         method: "POST",
-        body: new FormData(form),
+        body: fd,
+        headers: { "X-Requested-With": "fetch" },
         credentials: "same-origin",
-      }).then(function (res) {
-        if (!res.ok) throw new Error("Sync failed");
-        showBgToast(lang === "hi" ? "सर्वर से सिंक पूरा हुआ!" : "Synced!", false);
-      }).catch(function () {
+      }).then(async function (res) {
+        var ct = (res.headers.get("content-type") || "").toLowerCase();
+        var data = ct.indexOf("application/json") !== -1 ? await res.json().catch(function () { return null; }) : null;
+        if (!res.ok || (data && data.ok === false)) {
+          throw new Error((data && (data.error || data.message)) || "Sync failed");
+        }
+        showBgToast((data && data.message) || (lang === "hi" ? "सर्वर से सिंक पूरा हुआ!" : "Synced!"), false);
+      }).catch(function (err) {
         targets.forEach(function (el) { el.style.display = ""; });
-        showBgToast(lang === "hi" ? "सिंक विफल रहा। कृपया पुनः प्रयास करें।" : "Sync failed. Please retry.", true);
+        var fallback = lang === "hi" ? "सिंक विफल रहा। कृपया पुनः प्रयास करें।" : "Sync failed. Please retry.";
+        showBgToast((err && err.message && err.message !== "Sync failed") ? err.message : fallback, true);
       });
     });
   });

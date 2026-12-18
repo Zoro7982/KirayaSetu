@@ -149,6 +149,36 @@ def redirect_with_flash(
     return resp
 
 
+def admin_action_response(
+    request: Request,
+    redirect_url: str,
+    kind: str,
+    msg_en: str,
+    msg_hi: str = "",
+    user: Optional[CurrentUser] = None,
+    error_status: int = 400,
+) -> Response:
+    """Return JSON for background optimistic fetch requests or HTTP 303 flash redirect for normal submits."""
+    if request.headers.get("x-requested-with", "").lower() == "fetch":
+        lang = user.lang if user else get_request_lang(request)
+        text = (msg_hi or msg_en) if lang == "hi" else msg_en
+        is_err = kind == "error"
+        resp: Response = JSONResponse(
+            {"ok": not is_err, "message": text, "error": text if is_err else ""},
+            status_code=error_status if is_err else 200,
+        )
+        if user and user.refreshed_session:
+            set_session_cookies(
+                resp,
+                user.refreshed_session,
+                user.role,
+                email=user.email,
+                email_verified=user.email_verified,
+            )
+        return resp
+    return redirect_with_flash(redirect_url, kind, msg_en, msg_hi, user)
+
+
 def parse_whole_number(
     raw: Any,
     field_name: str,
@@ -1327,21 +1357,25 @@ async def admin_unlock_lockout(
 async def admin_restore_tenant(request: Request, tenant_id: str, redirect_to: str = Form("/admin?tab=deleted")):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     target = redirect_to if redirect_to.startswith("/admin") else "/admin?tab=deleted"
     try:
         restored = await db.rpc("admin_restore_tenant", user.access_token, {"p_tenant_id": tenant_id})
     except SupabaseError as exc:
-        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+        return admin_action_response(request, target, "error", exc.message, exc.message_hi, user, exc.status_code)
     if isinstance(restored, dict) and restored.get("lifecycle_status") == "vacated":
-        return redirect_with_flash(
+        return admin_action_response(
+            request,
             target,
             "info",
             "Mobile number already active on a new account — restored old record into Owner's Old Tenants (read-only history) with phone number preserved!",
             "यह मोबाइल नंबर पहले से नए सक्रिय खाते में उपयोग हो रहा है — पुराना रिकॉर्ड और फ़ोन नंबर मालिक के 'पुराने किरायेदार' इतिहास में बहाल कर दिया गया!",
             user,
         )
-    return redirect_with_flash(
+    return admin_action_response(
+        request,
         target,
         "success",
         "Tenant restored to Owner records! (Owner/Admin can set a fresh 4-digit PIN if login is needed.)",
@@ -1354,6 +1388,8 @@ async def admin_restore_tenant(request: Request, tenant_id: str, redirect_to: st
 async def admin_delete_tenant(request: Request, tenant_id: str, redirect_to: str = Form("/admin")):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     target = redirect_to if redirect_to.startswith("/admin") else "/admin"
     try:
@@ -1363,8 +1399,9 @@ async def admin_delete_tenant(request: Request, tenant_id: str, redirect_to: str
             user.access_token,
         )
     except SupabaseError as exc:
-        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash(
+        return admin_action_response(request, target, "error", exc.message, exc.message_hi, user, exc.status_code)
+    return admin_action_response(
+        request,
         target,
         "success",
         "Tenant and all associated data, uploaded documents, and login account permanently deleted.",
@@ -1377,6 +1414,8 @@ async def admin_delete_tenant(request: Request, tenant_id: str, redirect_to: str
 async def admin_deactivate_owner(request: Request, owner_id: str, redirect_to: str = Form("/admin")):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     target = redirect_to if redirect_to.startswith("/admin") else "/admin"
     try:
@@ -1387,8 +1426,9 @@ async def admin_deactivate_owner(request: Request, owner_id: str, redirect_to: s
         )
         _LOGIN_OWNERS_CACHE["ts"] = 0.0
     except SupabaseError as exc:
-        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash(
+        return admin_action_response(request, target, "error", exc.message, exc.message_hi, user, exc.status_code)
+    return admin_action_response(
+        request,
         "/admin?tab=non_active",
         "success",
         "Owner and all linked tenants moved to Non-Active Users.",
@@ -1401,6 +1441,8 @@ async def admin_deactivate_owner(request: Request, owner_id: str, redirect_to: s
 async def admin_restore_owner(request: Request, owner_id: str):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
         await db.invoke_function(
@@ -1410,8 +1452,9 @@ async def admin_restore_owner(request: Request, owner_id: str):
         )
         _LOGIN_OWNERS_CACHE["ts"] = 0.0
     except SupabaseError as exc:
-        return redirect_with_flash("/admin?tab=non_active", "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash(
+        return admin_action_response(request, "/admin?tab=non_active", "error", exc.message, exc.message_hi, user, exc.status_code)
+    return admin_action_response(
+        request,
         "/admin?tab=non_active",
         "success",
         "Owner and all linked tenants restored to active status!",
@@ -1424,6 +1467,8 @@ async def admin_restore_owner(request: Request, owner_id: str):
 async def admin_delete_owner_permanently(request: Request, owner_id: str):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
         await db.invoke_function(
@@ -1433,8 +1478,9 @@ async def admin_delete_owner_permanently(request: Request, owner_id: str):
         )
         _LOGIN_OWNERS_CACHE["ts"] = 0.0
     except SupabaseError as exc:
-        return redirect_with_flash("/admin?tab=non_active", "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash(
+        return admin_action_response(request, "/admin?tab=non_active", "error", exc.message, exc.message_hi, user, exc.status_code)
+    return admin_action_response(
+        request,
         "/admin?tab=non_active",
         "success",
         "Owner and ALL linked tenants, payments, uploaded documents, and login accounts permanently deleted.",
@@ -1472,14 +1518,16 @@ async def admin_review_tenant(
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
         await db.rpc("owner_review_tenant", user.access_token, {"p_tenant_id": tenant_id, "p_decision": decision, "p_note": note.strip()})
     except SupabaseError as exc:
-        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
+        return admin_action_response(request, "/admin?tab=approvals", "error", exc.message, exc.message_hi, user, exc.status_code)
     msg_en = "Tenant profile approved!" if decision == "approve" else "Tenant profile rejected."
     msg_hi = "किरायेदार प्रोफ़ाइल मंज़ूर!" if decision == "approve" else "किरायेदार प्रोफ़ाइल अस्वीकार की गई।"
-    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
+    return admin_action_response(request, "/admin?tab=approvals", "success", msg_en, msg_hi, user)
 
 
 @app.post("/admin/members/{member_id}/review")
@@ -1491,14 +1539,16 @@ async def admin_review_member(
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
         await db.rpc("owner_review_member", user.access_token, {"p_member_id": member_id, "p_decision": decision, "p_reason": reason.strip()})
     except SupabaseError as exc:
-        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
+        return admin_action_response(request, "/admin?tab=approvals", "error", exc.message, exc.message_hi, user, exc.status_code)
     msg_en = "Co-resident request approved!" if decision == "approve" else "Co-resident request rejected."
     msg_hi = "सह-निवासी अनुरोध मंज़ूर!" if decision == "approve" else "सह-निवासी अनुरोध अस्वीकार।"
-    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
+    return admin_action_response(request, "/admin?tab=approvals", "success", msg_en, msg_hi, user)
 
 
 @app.post("/admin/payments/{payment_id}/review")
@@ -1510,14 +1560,16 @@ async def admin_review_payment(
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
+        if request.headers.get("x-requested-with", "").lower() == "fetch":
+            return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
     try:
         await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": note.strip()})
     except SupabaseError as exc:
-        return redirect_with_flash("/admin?tab=approvals", "error", exc.message, exc.message_hi, user)
+        return admin_action_response(request, "/admin?tab=approvals", "error", exc.message, exc.message_hi, user, exc.status_code)
     msg_en = "Cash payment approved!" if decision == "approve" else "Cash payment rejected."
     msg_hi = "नकद भुगतान मंज़ूर!" if decision == "approve" else "नकद भुगतान अस्वीकार।"
-    return redirect_with_flash("/admin?tab=approvals", "success", msg_en, msg_hi, user)
+    return admin_action_response(request, "/admin?tab=approvals", "success", msg_en, msg_hi, user)
 
 
 @app.get("/admin/owners/new", response_class=HTMLResponse)
