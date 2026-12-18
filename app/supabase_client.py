@@ -116,6 +116,20 @@ class SupabaseClient:
             raise SupabaseError(msg, resp.status_code, msg_hi, data)
         return resp.json()
 
+    async def verify_token_hash(self, token_hash: str, token_type: str = "signup") -> Dict[str, Any]:
+        url = f"{self.base_url}/auth/v1/verify"
+        headers = self._headers(None, {"Content-Type": "application/json"})
+        resp = await self._request(
+            "POST",
+            url,
+            json={"token_hash": token_hash, "type": token_type},
+            headers=headers,
+        )
+        if resp.status_code >= 400:
+            msg, msg_hi, data = self._extract_error_payload(resp)
+            raise SupabaseError(msg, resp.status_code, msg_hi, data)
+        return resp.json()
+
     async def refresh_session(self, refresh_token: str) -> Dict[str, Any]:
         url = f"{self.base_url}/auth/v1/token?grant_type=refresh_token"
         headers = self._headers(None, {"Content-Type": "application/json"})

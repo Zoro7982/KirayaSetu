@@ -498,7 +498,8 @@ async def render_register_tenant_screen(
                     "redirect_to": f"{load_web_url()}/auth/callback",
                 },
             )
-            show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification email sent!"))
+            show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification link sent!"))
+            state.extra["pending_pwd"] = pwd_f.value or ""
             if open_verify_email:
                 await open_verify_email(res.get("email") or em)
             else:
@@ -606,7 +607,8 @@ async def render_register_owner_screen(
                     "redirect_to": f"{load_web_url()}/auth/callback",
                 },
             )
-            show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification email sent!"))
+            show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification link sent!"))
+            state.extra["pending_pwd"] = pwd_f.value or ""
             if open_verify_email:
                 await open_verify_email(res.get("email") or em)
             else:
@@ -650,11 +652,14 @@ async def render_verify_email_screen(
     lang = state.lang
     is_old_user = bool(state.access_token and not state.email_verified)
     cur_email = {"val": (pending_email or state.email or "").strip().lower()}
+    pending_pwd = str(state.extra.get("pending_pwd") or "")
+    screen_active = {"flag": True}
 
     if is_old_user:
         try:
             st = await state.api.invoke("auth-pin", {"action": "check_email_status"}, state.access_token)
             if st.get("email_verified"):
+                screen_active["flag"] = False
                 await save_session(
                     state,
                     {"access_token": state.access_token, "refresh_token": state.refresh_token, "user": {"id": state.user_id, "email": st.get("email", "")}},
@@ -670,12 +675,13 @@ async def render_verify_email_screen(
         except Exception:
             pass
 
-    email_f = text_field(t("email_addr", lang) + " *", value=cur_email["val"])
+    email_f = text_field(t("email_addr", lang) + " *", value=cur_email["val"], keyboard_type=ft.KeyboardType.EMAIL)
     new_pwd_f = text_field("New Password (optional, min 6)" if lang == "en" else "नया पासवर्ड (वैकल्पिक, कम से कम 6)", password=True)
-    otp_f = int_field(t("otp_code", lang), max_length=8)
     busy = ft.ProgressBar(visible=False)
     info_txt = ft.Text(
-        "Verification sent to " + cur_email["val"] if cur_email["val"] else "",
+        ("Verification link sent to " + cur_email["val"] + ". Open your inbox and click the link — the app will log you in.")
+        if cur_email["val"]
+        else "",
         size=13,
         weight=ft.FontWeight.BOLD,
         color=BLUE,
@@ -693,6 +699,7 @@ async def render_verify_email_screen(
                     "auth-pin",
                     {"action": "oauth_link_old_user", "old_access_token": state.access_token, "google_access_token": g_tok},
                 )
+                screen_active["flag"] = False
                 await save_session(
                     state,
                     res.get("session") or {"access_token": state.access_token, "refresh_token": state.refresh_token, "user": {"id": state.user_id}},
@@ -733,33 +740,71 @@ async def render_verify_email_screen(
             cur_email["val"] = em
             state.email = em
             await state.prefs.set("ks_email", em)
-            info_txt.value = "Verification link & 6-digit code sent to " + em
+            info_txt.value = f"Verification link sent to {em}. Click the link in your email — then tap Continue below."
             busy.visible = False
-            show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification email sent!"))
+            show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification link sent!"))
             state.page.update()
         except Exception as exc:
             busy.visible = False
             state.page.update()
             show_api_error(state, exc)
 
-    async def verify_otp(_e: ft.ControlEvent) -> None:
-        em = cur_email["val"] or (email_f.value or "").strip().lower()
-        otp = (otp_f.value or "").strip()
-        if not _is_valid_email(em) or len(otp) < 6:
-            show_snack(state, "Enter email and 6-digit verification code.", is_error=True)
-            return
-        busy.visible = True
-        state.page.update()
-        try:
-            res = await state.api.invoke("auth-pin", {"action": "verify_email_otp", "email": em, "otp": otp})
-            await save_session(state, res["session"], str(res.get("role") or state.role or "tenant"), email=em, email_verified=True)
-            show_snack(state, "Email verified!")
-            if state.render_fn:
-                await state.render_fn()
-        except Exception as exc:
-            busy.visible = False
-            state.page.update()
-            show_api_error(state, exc)
+    async def _try_complete_verification(quiet: bool = False) -> bool:
+        em = cur_email["val"]
+        if not em:
+            return False
+        if is_old_user:
+            try:
+                st = await state.api.invoke("auth-pin", {"action": "check_email_status"}, state.access_token)
+                if st.get("email_verified"):
+                    screen_active["flag"] = False
+                    await save_session(
+                        state,
+                        {"access_token": state.access_token, "refresh_token": state.refresh_token, "user": {"id": state.user_id, "email": st.get("email", "")}},
+                        state.role,
+                        email=str(st.get("email") or em),
+                        email_verified=True,
+                    )
+                    show_snack(state, "Email verified!")
+                    if state.render_fn:
+                        await state.render_fn()
+                    return True
+            except Exception as exc:
+                if not quiet:
+                    show_api_error(state, exc)
+                return False
+            if not quiet:
+                show_snack(state, "Not verified yet — please click the verification link in your inbox.", is_error=True)
+            return False
+
+        if pending_pwd:
+            try:
+                res = await state.api.invoke(
+                    "auth-pin",
+                    {"action": "login", "identifier": em, "credential": pending_pwd},
+                )
+                if res.get("email_verified"):
+                    screen_active["flag"] = False
+                    state.extra.pop("pending_pwd", None)
+                    await save_session(
+                        state,
+                        res["session"],
+                        str(res.get("role") or "tenant"),
+                        email=str(res.get("email") or em),
+                        email_verified=True,
+                    )
+                    show_snack(state, "Email verified & signed in!")
+                    if state.render_fn:
+                        await state.render_fn()
+                    return True
+            except Exception as exc:
+                if not quiet:
+                    show_api_error(state, exc)
+                return False
+        elif not quiet and go_login:
+            screen_active["flag"] = False
+            await go_login()
+        return False
 
     async def resend_email(_e: ft.ControlEvent) -> None:
         em = cur_email["val"] or (email_f.value or "").strip().lower()
@@ -771,19 +816,32 @@ async def render_verify_email_screen(
                 "auth-pin",
                 {"action": "resend_verification_email", "email": em, "redirect_to": f"{load_web_url()}/auth/callback"},
             )
-            show_snack(state, res.get("message", "Verification email resent!"))
+            show_snack(state, res.get("message", "Verification link resent!"))
         except Exception as exc:
             show_api_error(state, exc)
 
     async def check_now(_e: ft.ControlEvent) -> None:
-        await render_verify_email_screen(state, cur_email["val"], go_login)
+        await _try_complete_verification(quiet=False)
+
+    async def poll_verification_loop() -> None:
+        for _ in range(60):
+            await asyncio.sleep(4.0)
+            if not screen_active["flag"]:
+                return
+            if cur_email["val"] and (is_old_user or pending_pwd):
+                done = await _try_complete_verification(quiet=True)
+                if done:
+                    return
+
+    if cur_email["val"] and (is_old_user or pending_pwd):
+        state.page.run_task(poll_verification_loop)
 
     controls: List[ft.Control] = [
         ft.Text(t("verify_email_title", lang), size=18, weight=ft.FontWeight.BOLD, color=NAVY),
         ft.Text(
-            "Register and verify your email address (or link Google) to continue using KirayaSetu."
+            "Register and verify your email link (or link Google) to continue using KirayaSetu."
             if is_old_user
-            else "Check your inbox and enter the 6-digit verification code (or click the verification link).",
+            else "Open your email inbox and click the verification link — we'll sign you in automatically.",
             size=13,
             color=MUTED,
         ),
@@ -802,27 +860,34 @@ async def render_verify_email_screen(
                 ft.Divider(height=8),
                 email_f,
                 new_pwd_f,
-                ft.FilledButton(content="Send Verification Email" if lang == "en" else "सत्यापन ईमेल भेजें", bgcolor=BLUE, color="#FFFFFF", on_click=register_old_email),
+                ft.FilledButton(content="Send Verification Link" if lang == "en" else "सत्यापन लिंक भेजें", bgcolor=BLUE, color="#FFFFFF", on_click=register_old_email),
             ]
         )
 
     controls.extend(
         [
             info_txt,
-            otp_f,
             busy,
             wrap_row(
                 [
-                    ft.FilledButton(content="Verify Code" if lang == "en" else "कोड सत्यापित करें", bgcolor=GREEN, color="#FFFFFF", on_click=verify_otp),
-                    ft.OutlinedButton(content="Resend", on_click=resend_email),
+                    ft.FilledButton(
+                        content="I Clicked the Link — Log In" if lang == "en" else "लिंक खोल लिया — लॉग इन करें",
+                        bgcolor=GREEN,
+                        color="#FFFFFF",
+                        on_click=check_now,
+                    ),
+                    ft.OutlinedButton(content="Resend Link" if lang == "en" else "दोबारा भेजें", on_click=resend_email),
                 ]
             ),
         ]
     )
-    if is_old_user:
-        controls.append(ft.TextButton(content="I Clicked the Link — Check Now", on_click=check_now))
-    elif go_login:
-        controls.append(ft.OutlinedButton(content="Back to Login", on_click=lambda _: state.page.run_task(go_login)))
+    if not is_old_user and go_login:
+        controls.append(
+            ft.OutlinedButton(
+                content="Back to Login",
+                on_click=lambda _: screen_active.update({"flag": False}) or state.page.run_task(go_login),
+            )
+        )
 
     body = scroll_col([card(controls)])
     appbar = make_appbar(state, t("verify_email_title", lang), show_logout=is_old_user)

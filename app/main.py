@@ -525,6 +525,8 @@ async def auth_google_start(
 async def auth_oauth_callback(
     request: Request,
     code: str = "",
+    token_hash: str = "",
+    type: str = "",
     error: str = "",
     error_description: str = "",
 ):
@@ -539,14 +541,22 @@ async def auth_oauth_callback(
     mode = pkce.get("mode", "login")
     verifier = pkce.get("verifier", "")
 
+    if token_hash:
+        try:
+            session_data = await db.verify_token_hash(token_hash, type or "signup")
+        except SupabaseError as exc:
+            return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+        return await _finish_oauth_session(request, session_data, client_kind, handoff_id, mode, lang)
+
     if not code:
-        # Handle implicit/hash fragment email confirmation or OAuth redirects safely
-        html = """<!doctype html><html><head><meta charset="utf-8"><title>Completing Sign-In...</title></head>
-<body style="font-family:sans-serif;text-align:center;padding:3rem;">
-<p>Completing authentication, please wait...</p>
+        # Handle implicit/hash fragment email confirmation (#access_token=...) or OAuth redirects directly into login
+        html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Completing Sign-In...</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:3rem;background:#f8fafc;">
+<p style="font-size:16px;color:#0b2545;">Verifying and signing you in, please wait...</p>
 <script>
 const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 const at = hash.get('access_token');
+const errDesc = hash.get('error_description') || hash.get('error');
 if (at) {
   const form = document.createElement('form');
   form.method = 'POST';
@@ -559,6 +569,8 @@ if (at) {
   form.appendChild(rt);
   document.body.appendChild(form);
   form.submit();
+} else if (errDesc) {
+  document.body.innerHTML = '<div style="max-width:420px;margin:2rem auto;background:#fff;padding:1.5rem;border-radius:12px;border:1px solid #f4b8b5;color:#c5221f;"><h3>Verification link error</h3><p>' + errDesc.replace(/</g, '&lt;') + '</p><a href="/login" style="display:inline-block;margin-top:8px;padding:10px 18px;background:#0f62fe;color:#fff;border-radius:8px;text-decoration:none;">Go to Login</a></div>';
 } else {
   window.location.replace('/login');
 }
@@ -599,6 +611,26 @@ async def auth_oauth_callback_fragment(
     )
 
 
+async def _ensure_session_user_id(session_obj: Dict[str, Any], fallback_uid: str = "", fallback_email: str = "") -> Dict[str, Any]:
+    s = dict(session_obj)
+    user = dict(s.get("user") or {})
+    if not user.get("id") and fallback_uid:
+        user["id"] = fallback_uid
+    if not user.get("id") and s.get("access_token"):
+        try:
+            au = await db.get_auth_user(s["access_token"])
+            if au and au.get("id"):
+                user["id"] = au["id"]
+                if au.get("email"):
+                    user["email"] = au["email"]
+        except SupabaseError:
+            pass
+    if fallback_email and not user.get("email"):
+        user["email"] = fallback_email
+    s["user"] = user
+    return s
+
+
 async def _finish_oauth_session(
     request: Request,
     session_data: Dict[str, Any],
@@ -624,7 +656,11 @@ async def _finish_oauth_session(
             resp = redirect_with_flash("/verify-email", "error", exc.message, exc.message_hi, old_user)
             resp.delete_cookie(PKCE_COOKIE, path="/")
             return resp
-        final_session = res.get("session") or session_data
+        final_session = await _ensure_session_user_id(
+            res.get("session") or session_data,
+            fallback_uid=old_user.user_id,
+            fallback_email=str(res.get("email") or ""),
+        )
         role = res.get("role", old_user.role)
         resp = redirect_with_flash(
             _role_home(role),
@@ -646,8 +682,14 @@ async def _finish_oauth_session(
         resp.delete_cookie(PKCE_COOKIE, path="/")
         return resp
 
+    resolved_session = await _ensure_session_user_id(
+        res.get("session") or session_data,
+        fallback_uid=str(res.get("user_id") or res.get("auth_user_id") or ""),
+        fallback_email=str(res.get("email") or ""),
+    )
+
     if client_kind == "android" and handoff_id:
-        handoff_payload = {**res, "session": res.get("session") or session_data}
+        handoff_payload = {**res, "session": resolved_session}
         try:
             await db.invoke_function(
                 "auth-pin",
@@ -674,9 +716,9 @@ async def _finish_oauth_session(
             key=GOOGLE_ONBOARD_COOKIE,
             value=encode_signed_cookie(
                 {
-                    "access_token": session_data["access_token"],
-                    "refresh_token": session_data.get("refresh_token", ""),
-                    "expires_at": int(session_data.get("expires_at") or (time.time() + 3600)),
+                    "access_token": resolved_session["access_token"],
+                    "refresh_token": resolved_session.get("refresh_token", ""),
+                    "expires_at": int(resolved_session.get("expires_at") or (time.time() + 3600)),
                     "email": res.get("email", ""),
                     "full_name": res.get("full_name", ""),
                 }
@@ -690,10 +732,14 @@ async def _finish_oauth_session(
         resp.delete_cookie(PKCE_COOKIE, path="/")
         return resp
 
-    final_session = res.get("session") or session_data
     role = res.get("role", "tenant")
-    resp = RedirectResponse(url=_role_home(role), status_code=303)
-    set_session_cookies(resp, final_session, role, email=res.get("email", ""), email_verified=True)
+    resp = redirect_with_flash(
+        _role_home(role),
+        "success",
+        "Email verified! Welcome to KirayaSetu.",
+        "ईमेल सत्यापित हो गया! किरायासेतु में आपका स्वागत है।",
+    )
+    set_session_cookies(resp, resolved_session, role, email=res.get("email", ""), email_verified=True)
     resp.delete_cookie(PKCE_COOKIE, path="/")
     return resp
 

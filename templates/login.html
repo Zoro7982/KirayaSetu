@@ -102,7 +102,7 @@
       {% endif %}
       <button type="submit" class="btn btn-success btn-block">{{ t('register_tenant_btn') }}</button>
       <p class="help-text" style="margin-top:8px;">
-        {{ 'ईमेल से रजिस्टर करने पर आपको अपना ईमेल सत्यापित करना होगा।' if lang == 'hi' else 'You will verify your email link/code before continuing.' }}
+        {{ 'ईमेल से रजिस्टर करने पर आपके ईमेल पर एक सत्यापन लिंक आएगा; लिंक पर क्लिक करते ही आप सीधे लॉग इन हो जाएंगे।' if lang == 'hi' else 'After registering, click the verification link sent to your email to verify and log in directly.' }}
       </p>
     </form>
     {% endif %}

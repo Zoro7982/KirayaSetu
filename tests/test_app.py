@@ -352,3 +352,58 @@ def test_google_email_verification_gate_and_bruteforce_lockouts():
 
     css_src = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
     assert 'input[type="email"]' in css_src
+
+
+def test_email_verification_link_logs_user_in_directly(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, decode_signed_cookie
+
+    async def fake_invoke(name: str, payload: dict, access_token: str | None = None):
+        if payload.get("action") == "oauth_resolve":
+            return {
+                "status": "authenticated",
+                "user_id": "owner-uid-999",
+                "role": "owner",
+                "email": "verified.owner@example.com",
+                "email_verified": True,
+            }
+        raise AssertionError(f"Unexpected invoke: {payload}")
+
+    async def fake_verify_token_hash(token_hash: str, token_type: str = "signup"):
+        return {
+            "access_token": "tok_hash_ok",
+            "refresh_token": "ref_hash_ok",
+            "expires_at": 9999999999,
+            "user": {"id": "owner-uid-999", "email": "verified.owner@example.com"},
+        }
+
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke)
+    monkeypatch.setattr(app_main.db, "verify_token_hash", fake_verify_token_hash)
+
+    client = TestClient(app)
+
+    # 1) Implicit #access_token=... fragment callback POSTed from verification link page
+    r_frag = client.post(
+        "/auth/callback-fragment",
+        data={"access_token": "tok_frag_123", "refresh_token": "ref_frag_123"},
+        follow_redirects=False,
+    )
+    assert r_frag.status_code == 303
+    assert r_frag.headers["location"] == "/owner"
+    sess_cookie = r_frag.cookies.get(SESSION_COOKIE)
+    assert sess_cookie
+    decoded = decode_signed_cookie(sess_cookie)
+    assert decoded is not None
+    assert decoded["user_id"] == "owner-uid-999"
+    assert decoded["role"] == "owner"
+    assert decoded["email_verified"] is True
+
+    # 2) Query token_hash link variant (?token_hash=...&type=signup) on fresh client
+    client2 = TestClient(app)
+    r_hash = client2.get("/auth/callback?token_hash=abc123&type=signup", follow_redirects=False)
+    assert r_hash.status_code == 303
+    assert r_hash.headers["location"] == "/owner"
+    decoded2 = decode_signed_cookie(r_hash.cookies.get(SESSION_COOKIE, ""))
+    assert decoded2 is not None
+    assert decoded2["user_id"] == "owner-uid-999"
+    assert decoded2["email_verified"] is True

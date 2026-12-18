@@ -258,8 +258,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "hi": "अपने खाते को सुरक्षित रखने और ईमेल / गूगल लॉग इन शुरू करने के लिए, कृपया आगे बढ़ने से पहले अपना ईमेल दर्ज कर सत्यापित करें।",
     },
     "email_verify_pending_sub": {
-        "en": "We sent a verification link and 6-digit code to your email. Click the link in your inbox or enter the 6-digit code below.",
-        "hi": "हमने आपके ईमेल पर सत्यापन लिंक और 6-अंकीय कोड भेजा है। अपने इनबॉक्स में लिंक पर क्लिक करें या नीचे 6-अंकीय कोड दर्ज करें।",
+        "en": "We sent a verification link to your email inbox. Open your email and click the verification link to log in automatically.",
+        "hi": "हमने आपके ईमेल इनबॉक्स में एक सत्यापन लिंक भेजा है। सीधे लॉग इन होने के लिए अपने ईमेल में उस लिंक पर क्लिक करें।",
     },
     "new_password_optional": {
         "en": "Set New Password (optional, min 6 chars — leave blank to keep current PIN)",

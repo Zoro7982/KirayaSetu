@@ -2103,7 +2103,7 @@ Deno.serve(async (req: Request) => {
       if (admById) {
         await syncProfileEmailVerified(admin, admById.id, "admin", gEmail, true);
         await clearLockout(admin, `user:${admById.id}`);
-        return json({ status: "authenticated", role: "admin", email: gEmail, email_verified: true });
+        return json({ status: "authenticated", user_id: admById.id, role: "admin", email: gEmail, email_verified: true });
       }
       if (owById) {
         if (owById.is_active === false) {
@@ -2111,12 +2111,12 @@ Deno.serve(async (req: Request) => {
         }
         await syncProfileEmailVerified(admin, owById.id, "owner", gEmail, true);
         await clearLockout(admin, `user:${owById.id}`);
-        return json({ status: "authenticated", role: "owner", email: gEmail, email_verified: true });
+        return json({ status: "authenticated", user_id: owById.id, role: "owner", email: gEmail, email_verified: true });
       }
       if (tnById) {
         await syncProfileEmailVerified(admin, gUser.id, "tenant", gEmail, true);
         await clearLockout(admin, `user:${gUser.id}`);
-        return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true });
+        return json({ status: "authenticated", user_id: gUser.id, role: "tenant", email: gEmail, email_verified: true });
       }
 
       // 2) Check by verified email across admins -> owners -> active tenants
@@ -2153,7 +2153,13 @@ Deno.serve(async (req: Request) => {
                 return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true, session: ver.session });
               }
             }
-            return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true });
+            return json({
+              status: "authenticated",
+              user_id: gUser.id,
+              role: "tenant",
+              email: gEmail,
+              email_verified: true,
+            });
           }
         }
 
@@ -2184,6 +2190,7 @@ Deno.serve(async (req: Request) => {
           }
           return json({
             status: "authenticated",
+            user_id: linkedUid,
             role: linkedRole,
             email: gEmail,
             email_verified: true,
@@ -2192,10 +2199,10 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // 3) If pre-registered tenant role exists in metadata (e.g. second login after complete-google)
+      // 3) If pre-registered tenant role exists in metadata (e.g. second login after complete-google or new tenant email link)
       if (gUser.app_metadata?.role === "tenant" && gUser.user_metadata?.owner_id) {
         await clearLockout(admin, `user:${gUser.id}`);
-        return json({ status: "authenticated", role: "tenant", email: gEmail, email_verified: true });
+        return json({ status: "authenticated", user_id: gUser.id, role: "tenant", email: gEmail, email_verified: true });
       }
 
       return json({

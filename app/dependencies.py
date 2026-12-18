@@ -47,6 +47,7 @@ def encode_signed_cookie(data: Dict[str, Any]) -> str:
 
 
 def decode_signed_cookie(token: str) -> Optional[Dict[str, Any]]:
+    token = (token or "").strip().strip('"')
     if not token or "." not in token:
         return None
     b64, sig = token.rsplit(".", 1)
