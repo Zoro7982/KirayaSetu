@@ -274,6 +274,8 @@ label {
   margin-bottom: 6px;
 }
 input[type="text"],
+input[type="email"],
+input[type="search"],
 input[type="tel"],
 input[type="password"],
 input[type="number"],

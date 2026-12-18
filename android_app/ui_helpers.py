@@ -431,16 +431,23 @@ def text_field(
     value: str = "",
     hint: str = "",
     multiline: bool = False,
+    password: bool = False,
+    visible: bool = True,
+    keyboard_type: Optional[ft.KeyboardType] = None,
 ) -> ft.TextField:
     return ft.TextField(
         label=label,
         value=value,
         hint_text=hint or None,
-        multiline=multiline,
-        min_lines=2 if multiline else 1,
-        max_lines=3 if multiline else 1,
+        multiline=multiline and not password,
+        min_lines=2 if (multiline and not password) else 1,
+        max_lines=3 if (multiline and not password) else 1,
+        password=password,
+        can_reveal_password=password,
+        visible=visible,
+        keyboard_type=keyboard_type,
         border_radius=10,
-        dense=True,
+        dense=False,
         bgcolor="#FFFFFF",
     )
 

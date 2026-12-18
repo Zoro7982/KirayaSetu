@@ -349,3 +349,6 @@ def test_google_email_verification_gate_and_bruteforce_lockouts():
     assert "_start_google_oauth_flow" in and_auth
     and_adm = (BASE_DIR / "android_app" / "admin_views.py").read_text(encoding="utf-8")
     assert "admin_unlock_account" in and_adm
+
+    css_src = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+    assert 'input[type="email"]' in css_src
