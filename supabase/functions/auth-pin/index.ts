@@ -238,13 +238,13 @@ async function resolveLoginTarget(admin: any, rawIdentifier: string, expectedRol
 
   // Fallback for pre-onboarding users who signed up with email & password (no profile row yet)
   if (byEmail) {
-    const { data: staleOrPendingId } = await admin.rpc("find_auth_user_id_by_email", { p_email: emailQuery }).catch(() => ({ data: null }));
-    let matchedAuthId = staleOrPendingId ? String(staleOrPendingId) : "";
-    if (!matchedAuthId) {
-      // Fallback list lookup with bounded filter if RPC is unavailable
+    let matchedAuthId = "";
+    try {
       const { data: usersPage } = await admin.auth.admin.listUsers({ page: 1, perPage: 200 });
       const found = (usersPage?.users ?? []).find((u: { email?: string }) => normalizeEmail(u.email) === emailQuery);
       if (found) matchedAuthId = found.id;
+    } catch {
+      matchedAuthId = "";
     }
     if (matchedAuthId) {
       const { data: au } = await admin.auth.admin.getUserById(matchedAuthId);
