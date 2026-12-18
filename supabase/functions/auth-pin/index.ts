@@ -767,17 +767,24 @@ Deno.serve(async (req: Request) => {
       }
 
       const target = await resolveLoginTarget(admin, rawIdentifier, expectedRole);
+      if (!target || !target.authEmail) {
+        return json(
+          {
+            error: "No user found. Please register here.",
+            error_hi: "कोई उपयोगकर्ता नहीं मिला। कृपया यहाँ पंजीकरण करें।",
+            user_not_found: true,
+          },
+          404
+        );
+      }
+
       const canonicalRawKey = byEmail
         ? `raw:${normalizeEmail(rawIdentifier)}`
         : `raw:${normalizePhone(rawIdentifier)}`;
-      const lockKey = target?.lockKey ?? canonicalRawKey;
+      const lockKey = target.lockKey;
 
       const blockedResp = await checkLockout(admin, lockKey);
       if (blockedResp) return blockedResp;
-
-      if (!target || !target.authEmail) {
-        return await recordLoginFailure(admin, lockKey, null, rawIdentifier);
-      }
 
       const passwordToTry = isValidPin(credential) ? pinToPassword(credential) : credential;
       const { data, error } = await pub.auth.signInWithPassword({

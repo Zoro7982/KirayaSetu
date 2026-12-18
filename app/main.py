@@ -460,6 +460,13 @@ async def login_submit(
                 exc.message,
                 exc.message_hi,
             )
+        if payload.get("user_not_found"):
+            return redirect_with_flash(
+                "/login?register=1",
+                "warn",
+                "No user found. Please register here.",
+                "कोई उपयोगकर्ता नहीं मिला। कृपया यहाँ पंजीकरण करें।",
+            )
         resp = redirect_with_flash("/login", "error", exc.message, exc.message_hi)
         rem = int(payload.get("remaining_seconds") or 0)
         req_adm = bool(payload.get("requires_admin_unlock"))

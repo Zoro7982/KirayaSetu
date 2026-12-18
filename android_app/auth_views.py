@@ -345,6 +345,12 @@ async def render_login_screen(
             busy_bar.visible = False
             if isinstance(exc, ApiError):
                 pl = exc.payload or {}
+                if pl.get("user_not_found"):
+                    lock_txt.value = exc.hi if lang == "hi" else exc.en
+                    lock_box.visible = True
+                    state.page.update()
+                    show_snack(state, exc.hi if lang == "hi" else exc.en, is_error=True)
+                    return
                 if pl.get("email_verification_pending") and open_verify_email:
                     screen_active["flag"] = False
                     show_snack(state, exc.hi if lang == "hi" else exc.en, is_error=False)

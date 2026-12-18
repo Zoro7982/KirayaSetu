@@ -407,3 +407,32 @@ def test_email_verification_link_logs_user_in_directly(monkeypatch):
     assert decoded2 is not None
     assert decoded2["user_id"] == "owner-uid-999"
     assert decoded2["email_verified"] is True
+
+
+def test_deleted_or_missing_user_shows_register_prompt_not_lockout(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import LOCKOUT_COOKIE
+    from app.supabase_client import SupabaseError
+
+    fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
+    assert "user_not_found: true" in fn_src
+
+    async def fake_invoke_not_found(name: str, payload: dict, access_token: str | None = None):
+        raise SupabaseError(
+            "No user found. Please register here.",
+            404,
+            "कोई उपयोगकर्ता नहीं मिला। कृपया यहाँ पंजीकरण करें।",
+            {"error": "No user found. Please register here.", "user_not_found": True},
+        )
+
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke_not_found)
+
+    client = TestClient(app)
+    resp = client.post(
+        "/login",
+        data={"identifier": "deleted.user@example.com", "credential": "123456"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/login?register=1"
+    assert LOCKOUT_COOKIE not in resp.cookies

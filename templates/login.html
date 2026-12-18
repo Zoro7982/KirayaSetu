@@ -53,8 +53,13 @@
     </p>
   </div>
 
-  <div class="card">
+  <div id="register-card" class="card"{% if request.query_params.get('register') == '1' %} style="border:2px solid #0f62fe;box-shadow:0 0 0 3px rgba(15,98,254,0.12);"{% endif %}>
     <h2 class="card-title">{{ t('new_tenant_register') }}</h2>
+    {% if request.query_params.get('register') == '1' %}
+    <div class="alert alert-warn" style="font-size:14px;">
+      {{ 'कोई उपयोगकर्ता नहीं मिला — नीचे से नया खाता बनाएँ, या यदि आप मकान मालिक हैं तो नीचे दिए लिंक से रजिस्टर करें।' if lang == 'hi' else 'No user found for that login. Register as a Tenant below, or use the Owner link below if you are a Property Owner.' }}
+    </div>
+    {% endif %}
     {% if not owners %}
       <div class="alert alert-warn" style="font-size:14px;">
         {{ 'अभी कोई मंज़ूर मकान मालिक उपलब्ध नहीं है। मालिक के रजिस्टर व एडमिन मंज़ूरी के बाद आप रजिस्टर कर सकते हैं।' if lang == 'hi' else 'No approved Property Owner is registered yet. Once an Owner registers and is approved by Admin, you can register here.' }}
