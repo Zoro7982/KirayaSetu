@@ -7,13 +7,14 @@ import flet as ft
 
 from i18n_app import t
 from supabase_api import ApiError, SupabaseApi
-from validators import validate_doc_bytes
+from validators import MAX_UPLOAD_BYTES, validate_doc_bytes
 
 NAVY = "#0B2545"
 BLUE = "#0F62FE"
 GREEN = "#137333"
 RED = "#C5221F"
 AMBER = "#B06000"
+INACTIVE_BTN_BG = "#94A3B8"
 BG = "#F4F6FA"
 CARD_BG = "#FFFFFF"
 BORDER = "#D9E1EC"
@@ -105,7 +106,13 @@ def show_confirm(
     state.page.show_dialog(dlg)
 
 
-async def pick_doc(state: AppState, target: PickedDoc, status_label: ft.Text) -> None:
+async def pick_doc(
+    state: AppState,
+    target: PickedDoc,
+    status_label: ft.Text,
+    box: Optional[ft.Container] = None,
+    on_change: Optional[Callable[[], Any]] = None,
+) -> None:
     files = await state.file_picker.pick_files(
         dialog_title="Select JPG or PDF (max 2 MB)",
         file_type=ft.FilePickerFileType.CUSTOM,
@@ -123,21 +130,246 @@ async def pick_doc(state: AppState, target: PickedDoc, status_label: ft.Text) ->
         except Exception:
             raw = None
     if not raw:
-        show_snack(state, "Could not read selected file.", is_error=True)
+        target.clear()
+        status_label.value = "Could not read selected file." if state.lang == "en" else "चुनी गई फ़ाइल पढ़ी नहीं जा सकी।"
+        status_label.color = RED
+        status_label.weight = ft.FontWeight.BOLD
+        if box is not None:
+            box.border = ft.Border.all(2.5, RED)
+            box.bgcolor = "#FFF5F5"
+        if on_change:
+            on_change()
+        else:
+            state.page.update()
         return
+
+    if len(raw) > MAX_UPLOAD_BYTES:
+        mb = len(raw) / (1024 * 1024)
+        target.clear()
+        status_label.value = (
+            f"फ़ाइल का आकार 2 MB से अधिक है ({mb:.2f} MB)। कृपया छोटी फ़ाइल चुनें।"
+            if state.lang == "hi"
+            else f"File size exceeds 2 MB limit ({mb:.2f} MB). Please choose a smaller file."
+        )
+        status_label.color = RED
+        status_label.weight = ft.FontWeight.BOLD
+        if box is not None:
+            box.border = ft.Border.all(2.5, RED)
+            box.bgcolor = "#FFF5F5"
+        if on_change:
+            on_change()
+        else:
+            state.page.update()
+        return
+
     try:
         valid_bytes, ct, ext = validate_doc_bytes(raw, f.name)
     except ValueError as err:
-        show_snack(state, str(err), is_error=True)
+        target.clear()
+        status_label.value = (
+            "केवल JPG या PDF फ़ाइल ही अपलोड करें।"
+            if state.lang == "hi"
+            else str(err)
+        )
+        status_label.color = RED
+        status_label.weight = ft.FontWeight.BOLD
+        if box is not None:
+            box.border = ft.Border.all(2.5, RED)
+            box.bgcolor = "#FFF5F5"
+        if on_change:
+            on_change()
+        else:
+            state.page.update()
         return
+
     target.data = valid_bytes
     target.content_type = ct
     target.ext = ext
     target.filename = f.name
     size_kb = max(1, len(valid_bytes) // 1024)
-    status_label.value = f"{f.name} ({size_kb} KB)"
+    status_label.value = f"✓ {f.name} ({size_kb} KB)"
     status_label.color = GREEN
-    state.page.update()
+    status_label.weight = ft.FontWeight.W_600
+    if box is not None:
+        box.border = ft.Border.all(1, BORDER)
+        box.bgcolor = "#F8FAFC"
+    if on_change:
+        on_change()
+    else:
+        state.page.update()
+
+
+def file_upload_box(
+    state: AppState,
+    button_text: str,
+    target: PickedDoc,
+    status_label: ft.Text,
+    validator_ref: Optional[Dict[str, Any]] = None,
+) -> ft.Container:
+    """Container holding file pick button + inline error/success status label directly under it."""
+    box = ft.Container(
+        bgcolor="#F8FAFC",
+        border=ft.Border.all(1, BORDER),
+        border_radius=10,
+        padding=10,
+    )
+
+    async def on_pick(_e: ft.ControlEvent) -> None:
+        cb = None
+        if validator_ref and validator_ref.get("v"):
+            cb = lambda: validator_ref["v"].on_field_edit(box)
+        await pick_doc(state, target, status_label, box=box, on_change=cb)
+
+    box.content = ft.Column(
+        spacing=6,
+        tight=True,
+        controls=[
+            ft.OutlinedButton(content=button_text, icon=ft.Icons.UPLOAD_FILE, on_click=on_pick),
+            status_label,
+        ],
+    )
+    return box
+
+
+@dataclass
+class FieldRule:
+    key: str
+    control: ft.Control
+    check: Callable[[], bool]
+    msg_en: str
+    msg_hi: str
+    status_label: Optional[ft.Text] = None
+
+
+class FormValidator:
+    """Keeps submit muted until mandatory fields are filled; clicking early bolds unfilled fields & scrolls to first."""
+
+    def __init__(
+        self,
+        state: AppState,
+        scroll_view: Any,
+        submit_btn: ft.FilledButton,
+        active_bgcolor: str,
+        rules_provider: Callable[[], List[FieldRule]],
+    ) -> None:
+        self.state = state
+        self.scroll_view = scroll_view
+        self.submit_btn = submit_btn
+        self.active_bgcolor = active_bgcolor
+        self.rules_provider = rules_provider
+        self._last_failed: set = set()
+
+    def _apply_rule_error(self, rule: FieldRule, has_error: bool) -> None:
+        ctrl = rule.control
+        ctrl.key = rule.key
+        msg = rule.msg_hi if self.state.lang == "hi" else rule.msg_en
+        if isinstance(ctrl, ft.TextField):
+            if has_error:
+                ctrl.error = msg
+                ctrl.border_color = RED
+                ctrl.border_width = 2.5
+                ctrl.label_style = ft.TextStyle(weight=ft.FontWeight.BOLD, color=RED)
+            else:
+                ctrl.error = None
+                ctrl.border_color = None
+                ctrl.border_width = None
+                ctrl.label_style = None
+        elif isinstance(ctrl, ft.Dropdown):
+            if has_error:
+                ctrl.error_text = msg
+                ctrl.border_color = RED
+                ctrl.border_width = 2.5
+                ctrl.label_style = ft.TextStyle(weight=ft.FontWeight.BOLD, color=RED)
+            else:
+                ctrl.error_text = None
+                ctrl.border_color = None
+                ctrl.border_width = None
+                ctrl.label_style = None
+        elif isinstance(ctrl, ft.Container):
+            if has_error:
+                ctrl.border = ft.Border.all(2.5, RED)
+                ctrl.bgcolor = "#FFF5F5"
+                if rule.status_label is not None:
+                    cur = rule.status_label.value or ""
+                    if "exceeds 2 MB" not in cur and "अधिक है" not in cur and "Only JPG" not in cur and "केवल JPG" not in cur:
+                        rule.status_label.value = msg
+                    rule.status_label.color = RED
+                    rule.status_label.weight = ft.FontWeight.BOLD
+            else:
+                ctrl.border = ft.Border.all(1, BORDER)
+                ctrl.bgcolor = "#F8FAFC"
+
+    def bind(self, *controls: ft.Control) -> None:
+        for ctrl in controls:
+            if isinstance(ctrl, ft.TextField):
+                prev = ctrl.on_change
+                def _on_tf(e: ft.ControlEvent, p: Any = prev, c: ft.Control = ctrl) -> None:
+                    if p:
+                        p(e)
+                    self.on_field_edit(c)
+                ctrl.on_change = _on_tf
+            elif isinstance(ctrl, ft.Dropdown):
+                prev = ctrl.on_select
+                def _on_dd(e: ft.ControlEvent, p: Any = prev, c: ft.Control = ctrl) -> None:
+                    if p:
+                        p(e)
+                    self.on_field_edit(c)
+                ctrl.on_select = _on_dd
+
+    def on_field_edit(self, edited: Optional[ft.Control] = None) -> None:
+        rules = self.rules_provider()
+        all_ok = True
+        for rule in rules:
+            ok = bool(rule.check())
+            if not ok:
+                all_ok = False
+            elif rule.control is edited or rule.key in self._last_failed:
+                self._apply_rule_error(rule, False)
+                self._last_failed.discard(rule.key)
+        self.submit_btn.bgcolor = self.active_bgcolor if all_ok else INACTIVE_BTN_BG
+        self.state.page.update()
+
+    def refresh(self, update_page: bool = True) -> None:
+        rules = self.rules_provider()
+        all_ok = all(bool(r.check()) for r in rules)
+        self.submit_btn.bgcolor = self.active_bgcolor if all_ok else INACTIVE_BTN_BG
+        if update_page:
+            self.state.page.update()
+
+    async def validate_and_scroll(self) -> bool:
+        rules = self.rules_provider()
+        missing: List[FieldRule] = []
+        self._last_failed.clear()
+        for rule in rules:
+            rule.control.key = rule.key
+            ok = bool(rule.check())
+            if not ok:
+                missing.append(rule)
+                self._last_failed.add(rule.key)
+                self._apply_rule_error(rule, True)
+            else:
+                self._apply_rule_error(rule, False)
+        self.submit_btn.bgcolor = self.active_bgcolor if not missing else INACTIVE_BTN_BG
+        self.state.page.update()
+        if not missing:
+            return True
+        first = missing[0]
+        if self.scroll_view is not None:
+            try:
+                await self.scroll_view.scroll_to(scroll_key=first.key, duration=350)
+            except Exception:
+                pass
+        if isinstance(first.control, ft.TextField):
+            try:
+                await first.control.focus()
+            except Exception:
+                pass
+        return False
+
+
+def scroll_col(controls: List[ft.Control], spacing: int = 12) -> ft.Column:
+    """Eagerly built scrollable Column supporting reliable scroll_to(scroll_key=...)."""
+    return ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=spacing, controls=controls)
 
 
 def card(controls: List[ft.Control], bgcolor: str = CARD_BG, border_color: str = BORDER) -> ft.Container:

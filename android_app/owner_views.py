@@ -15,14 +15,18 @@ from ui_helpers import (
     NAVY,
     RED,
     AppState,
+    FieldRule,
+    FormValidator,
     PickedDoc,
     badge,
     card,
+    file_upload_box,
     int_field,
     make_appbar,
     mount_screen,
     open_doc_url,
     pick_doc,
+    scroll_col,
     show_api_error,
     show_confirm,
     show_snack,
@@ -105,16 +109,31 @@ def _run_optimistic_owner(
 
 async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None:
     lang = state.lang
-    name_f = text_field(t("full_name", lang), value=str(owner.get("full_name", "")))
-    prop_f = text_field(t("property_name", lang), value=str(owner.get("property_name", "")))
+    name_f = text_field(t("full_name", lang) + " *", value=str(owner.get("full_name", "")))
+    prop_f = text_field(t("property_name", lang) + " *", value=str(owner.get("property_name", "")))
     addr_f = text_field(t("property_addr", lang), value=str(owner.get("property_address", "")), multiline=True)
-    phone_f = int_field(t("mobile", lang), value=str(owner.get("phone", "")), max_length=10)
+    phone_f = int_field(t("mobile", lang) + " *", value=str(owner.get("phone", "")), max_length=10)
+    save_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF")
+    body = scroll_col([])
+
+    v = FormValidator(
+        state,
+        body,
+        save_btn,
+        BLUE,
+        lambda: [
+            FieldRule("os_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter your full name.", "अपना पूरा नाम लिखें।"),
+            FieldRule("os_prop", prop_f, lambda: bool((prop_f.value or "").strip()), "Enter property name.", "बिल्डिंग का नाम लिखें।"),
+            FieldRule("os_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
+        ],
+    )
+    v.bind(name_f, prop_f, phone_f)
+    v.refresh(update_page=False)
 
     async def save_settings(e: ft.ControlEvent) -> None:
-        p = normalize_phone(phone_f.value or "")
-        if not (name_f.value or "").strip() or not (prop_f.value or "").strip() or len(p) != 10:
-            show_snack(state, "Enter Name, Property Name, and 10-digit mobile.", is_error=True)
+        if not await v.validate_and_scroll():
             return
+        p = normalize_phone(phone_f.value or "")
         try:
             await state.api.update(
                 "owners",
@@ -134,6 +153,8 @@ async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None
         except Exception as exc:
             show_api_error(state, exc)
 
+    save_btn.on_click = save_settings
+
     async def go_back() -> None:
         state.extra.pop("owner_subview", None)
         await render_owner_screen(state)
@@ -146,10 +167,11 @@ async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None
             prop_f,
             addr_f,
             phone_f,
-            ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF", on_click=save_settings),
+            save_btn,
         ]
     )
-    mount_screen(state, make_appbar(state, "Settings", back_cb=go_back), ft.ListView(expand=True, controls=[c]))
+    body.controls = [c]
+    mount_screen(state, make_appbar(state, "Settings", back_cb=go_back), body)
 
 
 async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
@@ -162,23 +184,28 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
     last_f = text_field(t("last_location", lang) + " *")
     aadhaar_f = int_field(t("aadhaar", lang) + " *", max_length=12)
     aadhaar_doc = PickedDoc()
-    aadhaar_lbl = ft.Text("Optional JPG/PDF <= 2MB", size=12, color=MUTED)
+    aadhaar_lbl = ft.Text("Optional JPG/PDF <= 2 MB" if lang == "en" else "वैकल्पिक JPG/PDF <= 2 MB", size=12, color=MUTED)
+    aadhaar_box = file_upload_box(state, "Upload Aadhaar (Optional)", aadhaar_doc, aadhaar_lbl)
     em_name_f = text_field(t("em_name", lang) + " *")
     em_rel_f = text_field(t("em_rel", lang))
     em_phone_f = int_field(t("em_phone", lang) + " *", max_length=10)
-    rent_f = int_field(t("monthly_rent", lang), value="0")
-    due_f = int_field(t("rent_due_day", lang), value="1", max_length=2)
+    rent_f = int_field(t("monthly_rent", lang) + " *", value="0")
+    due_f = int_field(t("rent_due_day", lang) + " *", value="1", max_length=2)
 
-    count_f = int_field(t("num_people_owner", lang), hint="0, 1, 2...", max_length=2)
+    count_f = int_field(t("num_people_owner", lang) + " *", value="0", hint="0, 1, 2...", max_length=2)
     cores_col = ft.Column(spacing=10)
     cores_slots: List[Dict[str, Any]] = []
+    v_ref: Dict[str, Any] = {}
 
     def rebuild_cores(e: Optional[ft.ControlEvent] = None) -> None:
         raw = (count_f.value or "").strip()
         cores_col.controls.clear()
         cores_slots.clear()
         if not raw.isdigit():
-            state.page.update()
+            if v_ref.get("v"):
+                v_ref["v"].refresh()
+            else:
+                state.page.update()
             return
         n = min(20, max(0, int(raw)))
         for idx in range(n):
@@ -198,12 +225,12 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             )
             mid_n = text_field("ID Number *")
             mdoc = PickedDoc()
-            mlbl = ft.Text("Required JPG/PDF <= 2MB", size=12, color=RED)
+            mlbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF <= 2 MB", size=12, color=MUTED)
+            mbox = file_upload_box(state, "Upload ID (JPG/PDF) *", mdoc, mlbl, v_ref)
+            if v_ref.get("v"):
+                v_ref["v"].bind(mn, mr, mid_t, mid_n)
 
-            async def on_pick(_e: ft.ControlEvent, d: PickedDoc = mdoc, l: ft.Text = mlbl) -> None:
-                await pick_doc(state, d, l)
-
-            cores_slots.append({"name": mn, "rel": mr, "age": ma, "id_type": mid_t, "id_num": mid_n, "doc": mdoc})
+            cores_slots.append({"name": mn, "rel": mr, "age": ma, "id_type": mid_t, "id_num": mid_n, "doc": mdoc, "lbl": mlbl, "box": mbox})
             cores_col.controls.append(
                 card(
                     [
@@ -213,44 +240,62 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
                         ma,
                         mid_t,
                         mid_n,
-                        wrap_row([ft.OutlinedButton(content="Upload ID", on_click=on_pick), mlbl]),
+                        mbox,
                     ],
                     bgcolor="#F8FAFC",
                 )
             )
-        state.page.update()
+        if v_ref.get("v"):
+            v_ref["v"].refresh()
+        else:
+            state.page.update()
 
     count_f.on_change = rebuild_cores
     busy = ft.ProgressBar(visible=False)
+    save_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
+    body = scroll_col([])
+
+    def get_rules() -> List[FieldRule]:
+        rules = [
+            FieldRule("at_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter tenant full name.", "किरायेदार का नाम लिखें।"),
+            FieldRule("at_phone", phone_f, lambda: not (phone_f.value or "").strip() or len(normalize_phone(phone_f.value or "")) == 10, "If provided, mobile must be 10 digits.", "मोबाइल 10 अंकों का होना चाहिए।"),
+            FieldRule("at_pin", pin_f, lambda: not (pin_f.value or "").strip() or (len((pin_f.value or "").strip()) == 4 and len(normalize_phone(phone_f.value or "")) == 10), "4-digit PIN also requires 10-digit mobile.", "4 अंकों के पिन के लिए 10 अंकों का मोबाइल भी लिखें।"),
+            FieldRule("at_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter hometown.", "गृहनगर लिखें।"),
+            FieldRule("at_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter previous address.", "पिछला पता लिखें।"),
+            FieldRule("at_aadhaar", aadhaar_f, lambda: len("".join(c for c in (aadhaar_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar number.", "12 अंकों का आधार नंबर डालें।"),
+            FieldRule("at_em_name", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन संपर्क नाम लिखें।"),
+            FieldRule("at_em_phone", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency mobile number.", "आपातकालीन 10 अंकों का नंबर डालें।"),
+            FieldRule("at_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent (0 or more).", "मासिक किराया दर्ज करें।"),
+            FieldRule("at_due", due_f, lambda: (due_f.value or "").strip().isdigit() and 1 <= int((due_f.value or "").strip()) <= 28, "Due day must be between 1 and 28.", "किराया तारीख 1 से 28 के बीच रखें।"),
+            FieldRule("at_count", count_f, lambda: (count_f.value or "").strip().isdigit() and len(cores_slots) == min(20, max(0, int((count_f.value or "").strip()))), "Enter number of people living with tenant (0 or more).", "साथ रहने वालों की संख्या डालें (0 या अधिक)।"),
+        ]
+        for idx, slot in enumerate(cores_slots):
+            rules.extend(
+                [
+                    FieldRule(f"at_m_{idx}_name", slot["name"], lambda s=slot: bool((s["name"].value or "").strip()), f"Enter Person #{idx + 1} name.", f"व्यक्ति #{idx + 1} का नाम लिखें।"),
+                    FieldRule(f"at_m_{idx}_rel", slot["rel"], lambda s=slot: bool((s["rel"].value or "").strip()), f"Enter relation for Person #{idx + 1}.", f"व्यक्ति #{idx + 1} का रिश्ता लिखें।"),
+                    FieldRule(f"at_m_{idx}_num", slot["id_num"], lambda s=slot: bool((s["id_num"].value or "").strip()), f"Enter ID number for Person #{idx + 1}.", f"व्यक्ति #{idx + 1} का पहचान पत्र नंबर डालें।"),
+                    FieldRule(f"at_m_{idx}_doc", slot["box"], lambda s=slot: bool(s["doc"].data), f"Upload ID file (JPG/PDF <= 2 MB) for Person #{idx + 1}.", f"व्यक्ति #{idx + 1} का पहचान पत्र अपलोड करें।", status_label=slot["lbl"]),
+                ]
+            )
+        return rules
+
+    v = FormValidator(state, body, save_btn, GREEN, get_rules)
+    v_ref["v"] = v
+    v.bind(name_f, phone_f, pin_f, home_f, last_f, aadhaar_f, em_name_f, em_phone_f, rent_f, due_f, count_f)
+    v.refresh(update_page=False)
 
     async def save_tenant(e: ft.ControlEvent) -> None:
+        if not await v.validate_and_scroll():
+            return
         aad = "".join(c for c in (aadhaar_f.value or "") if c.isdigit())
         em_p = normalize_phone(em_phone_f.value or "")
         t_phone = normalize_phone(phone_f.value or "") if (phone_f.value or "").strip() else None
         t_pin = (pin_f.value or "").strip()
-        if not (name_f.value or "").strip() or not (home_f.value or "").strip() or not (last_f.value or "").strip():
-            show_snack(state, "Enter Name, Hometown, and Previous Address.", is_error=True)
-            return
-        if len(aad) != 12 or not (em_name_f.value or "").strip() or len(em_p) != 10:
-            show_snack(state, "12-digit Aadhaar and Emergency Contact (10-digit mobile) are required.", is_error=True)
-            return
-        if t_phone is not None and len(t_phone) != 10:
-            show_snack(state, "Tenant mobile must be 10 digits.", is_error=True)
-            return
-        if t_pin and (not t_pin.isdigit() or len(t_pin) != 4 or not t_phone):
-            show_snack(state, "Login PIN requires a 10-digit mobile and 4-digit PIN.", is_error=True)
-            return
-        raw_cnt = (count_f.value or "").strip()
-        if not raw_cnt.isdigit():
-            show_snack(state, "Enter number of people living with tenant (0 or more).", is_error=True)
-            return
         try:
             rent_val = parse_whole_number(rent_f.value or "0", "Monthly rent", minimum=0)
             due_val = parse_whole_number(due_f.value or "1", "Due day", minimum=1, maximum=28)
             for idx, slot in enumerate(cores_slots):
-                if not (slot["name"].value or "").strip() or not (slot["rel"].value or "").strip() or not (slot["id_num"].value or "").strip() or not slot["doc"].data:
-                    show_snack(state, f"All fields and ID file required for Person #{idx + 1}.", is_error=True)
-                    return
                 if (slot["age"].value or "").strip():
                     parse_whole_number(slot["age"].value, "Age", minimum=0, maximum=120)
         except ValueError as err:
@@ -320,6 +365,7 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
         state.extra.pop("owner_subview", None)
         await render_owner_screen(state)
 
+    save_btn.on_click = save_tenant
     c = card(
         [
             ft.Text(t("add_tenant", lang), size=18, weight=ft.FontWeight.BOLD, color=NAVY),
@@ -330,7 +376,7 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             home_f,
             last_f,
             aadhaar_f,
-            wrap_row([ft.OutlinedButton(content="Upload Aadhaar (Optional)", on_click=lambda _: state.page.run_task(pick_doc, state, aadhaar_doc, aadhaar_lbl)), aadhaar_lbl]),
+            aadhaar_box,
             em_name_f,
             em_rel_f,
             em_phone_f,
@@ -339,10 +385,11 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             count_f,
             cores_col,
             busy,
-            ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF", on_click=save_tenant),
+            save_btn,
         ]
     )
-    mount_screen(state, make_appbar(state, t("add_tenant", lang), back_cb=go_back), ft.ListView(expand=True, controls=[c]))
+    body.controls = [c]
+    mount_screen(state, make_appbar(state, t("add_tenant", lang), back_cb=go_back), body)
 
 
 async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_id: str) -> None:
@@ -361,6 +408,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         state.extra.pop("owner_subview", None)
         await render_owner_screen(state)
 
+    body = scroll_col([], spacing=10)
     controls: List[ft.Control] = []
 
     # Summary & Docs
@@ -387,10 +435,16 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
 
     if not is_vacated:
         # Rent update
-        rent_f = int_field(t("monthly_rent", lang), value=str(int(float(tenant.get("monthly_rent") or 0))))
+        rent_f = int_field(t("monthly_rent", lang) + " *", value=str(int(float(tenant.get("monthly_rent") or 0))))
         r_reason = text_field("Rent Reason (Optional)")
+        rent_btn = ft.FilledButton(content="Update Rent", bgcolor=BLUE, color="#FFFFFF")
+        rent_v = FormValidator(state, body, rent_btn, BLUE, lambda: [FieldRule("td_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent (0 or more).", "मासिक किराया दर्ज करें।")])
+        rent_v.bind(rent_f)
+        rent_v.refresh(update_page=False)
 
         async def update_rent(e: ft.ControlEvent) -> None:
+            if not await rent_v.validate_and_scroll():
+                return
             try:
                 val = parse_whole_number(rent_f.value or "", "Monthly rent", minimum=0)
                 await state.api.rpc("owner_update_rent", state.access_token, {"p_tenant_id": tenant_id, "p_new_rent": val, "p_reason": (r_reason.value or "").strip()})
@@ -399,18 +453,31 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             except Exception as exc:
                 show_api_error(state, exc)
 
-        controls.append(card([ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_reason, ft.FilledButton(content="Update Rent", bgcolor=BLUE, color="#FFFFFF", on_click=update_rent)]))
+        rent_btn.on_click = update_rent
+        controls.append(card([ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_reason, rent_btn]))
 
         # Provision PIN
-        p_phone = int_field("Tenant Mobile (10 digits)", value=str(tenant.get("phone") or ""), max_length=10)
-        p_pin = int_field("New 4-digit PIN", max_length=4, password=True)
+        p_phone = int_field("Tenant Mobile (10 digits) *", value=str(tenant.get("phone") or ""), max_length=10)
+        p_pin = int_field("New 4-digit PIN *", max_length=4, password=True)
+        pin_btn = ft.FilledButton(content="Save 4-digit PIN", bgcolor=NAVY, color="#FFFFFF")
+        pin_v = FormValidator(
+            state,
+            body,
+            pin_btn,
+            NAVY,
+            lambda: [
+                FieldRule("td_pphone", p_phone, lambda: len(normalize_phone(p_phone.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल डालें।"),
+                FieldRule("td_ppin", p_pin, lambda: len((p_pin.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"),
+            ],
+        )
+        pin_v.bind(p_phone, p_pin)
+        pin_v.refresh(update_page=False)
 
         async def set_pin(e: ft.ControlEvent) -> None:
+            if not await pin_v.validate_and_scroll():
+                return
             ph = normalize_phone(p_phone.value or "")
             pin = (p_pin.value or "").strip()
-            if len(ph) != 10 or len(pin) != 4:
-                show_snack(state, "Enter 10-digit mobile and 4-digit PIN.", is_error=True)
-                return
             try:
                 await state.api.invoke("auth-pin", {"action": "owner_provision_tenant_login", "tenant_id": tenant_id, "phone": ph, "pin": pin}, state.access_token)
                 show_snack(state, "4-digit login PIN set!")
@@ -418,11 +485,12 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             except Exception as exc:
                 show_api_error(state, exc)
 
-        controls.append(card([ft.Text("Tenant Login PIN", weight=ft.FontWeight.BOLD), p_phone, p_pin, ft.OutlinedButton(content="Save 4-digit PIN", on_click=set_pin)]))
+        pin_btn.on_click = set_pin
+        controls.append(card([ft.Text("Tenant Login PIN", weight=ft.FontWeight.BOLD), p_phone, p_pin, pin_btn]))
 
         # Log payment
-        pm_m = text_field(t("billing_month", lang), value=current_billing_month())
-        pm_a = int_field(t("amount_paid", lang), value=str(int(float(tenant.get("monthly_rent") or 0)) or ""))
+        pm_m = text_field(t("billing_month", lang) + " *", value=current_billing_month())
+        pm_a = int_field(t("amount_paid", lang) + " *", value=str(int(float(tenant.get("monthly_rent") or 0)) or ""))
         pm_mode = ft.Dropdown(
             label=t("payment_method", lang),
             value="cash",
@@ -434,18 +502,31 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             ],
             expand=True,
         )
-        pm_txn = text_field(t("txn_id", lang))
+        pm_txn = text_field(t("txn_id", lang) + " *")
         pm_txn_box = ft.Column([pm_txn], visible=False)
-        pm_mode.on_select = lambda _: setattr(pm_txn_box, "visible", pm_mode.value != "cash") or state.page.update()
+        pay_btn = ft.FilledButton(content="Record Payment", bgcolor=GREEN, color="#FFFFFF")
+
+        def pay_rules() -> List[FieldRule]:
+            rules = [
+                FieldRule("td_pm_m", pm_m, lambda: bool((pm_m.value or "").strip()), "Enter billing month (YYYY-MM).", "भुगतान का महीना लिखें।"),
+                FieldRule("td_pm_a", pm_a, lambda: (pm_a.value or "").strip().isdigit() and int((pm_a.value or "").strip()) >= 1, "Enter paid amount (at least ₹1).", "राशि दर्ज करें (कम से कम ₹1)।"),
+            ]
+            if (pm_mode.value or "cash") != "cash":
+                rules.append(FieldRule("td_pm_txn", pm_txn, lambda: bool((pm_txn.value or "").strip()), "Enter Transaction / Reference ID.", "ट्रांज़ैक्शन आईडी लिखें।"))
+            return rules
+
+        pay_v = FormValidator(state, body, pay_btn, GREEN, pay_rules)
+        pm_mode.on_select = lambda _: setattr(pm_txn_box, "visible", pm_mode.value != "cash") or pay_v.refresh()
+        pay_v.bind(pm_m, pm_a, pm_txn)
+        pay_v.refresh(update_page=False)
 
         async def add_pay(e: ft.ControlEvent) -> None:
+            if not await pay_v.validate_and_scroll():
+                return
             try:
                 amt = parse_whole_number(pm_a.value or "", "Amount", minimum=1)
                 mode = pm_mode.value or "cash"
                 txn = "" if mode == "cash" else (pm_txn.value or "").strip()
-                if mode != "cash" and not txn:
-                    show_snack(state, "Transaction ID required for online payment.", is_error=True)
-                    return
                 await state.api.insert(
                     "payments",
                     state.access_token,
@@ -467,7 +548,8 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             except Exception as exc:
                 show_api_error(state, exc)
 
-        controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_a, pm_mode, pm_txn_box, ft.FilledButton(content="Record Payment", bgcolor=GREEN, color="#FFFFFF", on_click=add_pay)]))
+        pay_btn.on_click = add_pay
+        controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_a, pm_mode, pm_txn_box, pay_btn]))
 
         # Vacate notice & Confirm Vacated
         vd_f = text_field(t("vacate_date", lang), value=str(tenant.get("vacate_date") or date.today().isoformat()))
@@ -574,7 +656,8 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         pay_ctrls.append(ft.Text(f"• {p['billing_month']} — ₹{format_inr(p['amount_paid'])} ({p['payment_method']}) [{p.get('approval_status')}]", size=13))
     controls.append(card(pay_ctrls))
 
-    mount_screen(state, make_appbar(state, tenant["full_name"], back_cb=go_back), ft.ListView(expand=True, spacing=10, controls=controls))
+    body.controls = controls
+    mount_screen(state, make_appbar(state, tenant["full_name"], back_cb=go_back), body)
 
 
 async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
@@ -650,6 +733,7 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         ],
     )
 
+    body = scroll_col([], spacing=10)
     controls: List[ft.Control] = []
 
     if state.owner_tab == 0:

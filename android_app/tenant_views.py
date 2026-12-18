@@ -15,14 +15,18 @@ from ui_helpers import (
     NAVY,
     RED,
     AppState,
+    FieldRule,
+    FormValidator,
     PickedDoc,
     card,
     clear_session,
+    file_upload_box,
     int_field,
     make_appbar,
     mount_screen,
     open_doc_url,
     pick_doc,
+    scroll_col,
     show_api_error,
     show_confirm,
     show_snack,
@@ -140,13 +144,15 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
     auth_u = await state.api.get_user(state.access_token)
     meta = auth_u.get("user_metadata") or {}
 
-    name_f = text_field(t("full_name", lang), value=str(meta.get("full_name", "")))
+    name_f = text_field(t("full_name", lang) + " *", value=str(meta.get("full_name", "")))
     room_f = text_field(t("room_number", lang))
-    home_f = text_field(t("hometown", lang))
-    last_f = text_field(t("last_location", lang))
-    aadhaar_f = int_field(t("aadhaar", lang), max_length=12)
+    home_f = text_field(t("hometown", lang) + " *")
+    last_f = text_field(t("last_location", lang) + " *")
+    aadhaar_f = int_field(t("aadhaar", lang) + " *", max_length=12)
     aadhaar_doc = PickedDoc()
-    aadhaar_lbl = ft.Text("No file selected", size=12, color=MUTED)
+    aadhaar_lbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF (अधिकतम 2 MB)", size=12, color=MUTED)
+    v_ref: Dict[str, Any] = {}
+    aadhaar_box = file_upload_box(state, t("pick_aadhaar", lang) + " *", aadhaar_doc, aadhaar_lbl, v_ref)
 
     sec_dd = ft.Dropdown(
         label=t("sec_id_type", lang),
@@ -164,12 +170,13 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
     sec_num_f = text_field(t("sec_id_num", lang))
     sec_doc = PickedDoc()
     sec_lbl = ft.Text("Optional", size=12, color=MUTED)
+    sec_box = file_upload_box(state, t("pick_sec_id", lang), sec_doc, sec_lbl, v_ref)
 
-    em_name_f = text_field(t("em_name", lang))
+    em_name_f = text_field(t("em_name", lang) + " *")
     em_rel_f = text_field(t("em_rel", lang))
-    em_phone_f = int_field(t("em_phone", lang), max_length=10)
+    em_phone_f = int_field(t("em_phone", lang) + " *", max_length=10)
 
-    count_f = int_field(t("num_people_tenant", lang), hint="0, 1, 2...", max_length=2)
+    count_f = int_field(t("num_people_tenant", lang) + " *", hint="0, 1, 2...", max_length=2)
     cores_col = ft.Column(spacing=10)
     cores_slots: List[Dict[str, Any]] = []
 
@@ -178,7 +185,10 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
         cores_col.controls.clear()
         cores_slots.clear()
         if not raw.isdigit():
-            state.page.update()
+            if v_ref.get("v"):
+                v_ref["v"].refresh()
+            else:
+                state.page.update()
             return
         n = min(20, max(0, int(raw)))
         for idx in range(n):
@@ -198,12 +208,12 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             )
             mid_n = text_field("ID Number *")
             mdoc = PickedDoc()
-            mlbl = ft.Text("Required JPG/PDF <= 2MB", size=12, color=RED)
+            mlbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF <= 2 MB", size=12, color=MUTED)
+            mbox = file_upload_box(state, "Upload ID (JPG/PDF) *", mdoc, mlbl, v_ref)
+            if v_ref.get("v"):
+                v_ref["v"].bind(mn, mr, mid_t, mid_n)
 
-            async def on_pick_member(_e: ft.ControlEvent, d: PickedDoc = mdoc, l: ft.Text = mlbl) -> None:
-                await pick_doc(state, d, l)
-
-            cores_slots.append({"name": mn, "rel": mr, "age": ma, "id_type": mid_t, "id_num": mid_n, "doc": mdoc})
+            cores_slots.append({"name": mn, "rel": mr, "age": ma, "id_type": mid_t, "id_num": mid_n, "doc": mdoc, "lbl": mlbl, "box": mbox})
             cores_col.controls.append(
                 card(
                     [
@@ -213,43 +223,57 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
                         ma,
                         mid_t,
                         mid_n,
-                        wrap_row([ft.OutlinedButton(content="Upload ID (JPG/PDF)", on_click=on_pick_member), mlbl]),
+                        mbox,
                     ],
                     bgcolor="#F8FAFC",
                 )
             )
-        state.page.update()
+        if v_ref.get("v"):
+            v_ref["v"].refresh()
+        else:
+            state.page.update()
 
     count_f.on_change = rebuild_cores
     busy = ft.ProgressBar(visible=False)
+    submit_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF", expand=True)
+    body = scroll_col([])
+
+    def get_rules() -> List[FieldRule]:
+        rules = [
+            FieldRule("ob_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter your full name.", "अपना पूरा नाम लिखें।"),
+            FieldRule("ob_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter your hometown.", "अपना गृहनगर लिखें।"),
+            FieldRule("ob_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter your previous address.", "पिछला पता लिखें।"),
+            FieldRule("ob_aadhaar", aadhaar_f, lambda: len("".join(c for c in (aadhaar_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar number.", "12 अंकों का आधार नंबर डालें।"),
+            FieldRule("ob_aadhaar_doc", aadhaar_box, lambda: bool(aadhaar_doc.data), "Upload Aadhaar card (JPG/PDF, max 2 MB).", "आधार कार्ड अपलोड करें (JPG/PDF, अधिकतम 2 MB)।", status_label=aadhaar_lbl),
+            FieldRule("ob_em_name", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन संपर्क का नाम लिखें।"),
+            FieldRule("ob_em_phone", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency mobile number.", "आपातकालीन 10 अंकों का नंबर डालें।"),
+            FieldRule("ob_count", count_f, lambda: (count_f.value or "").strip().isdigit() and len(cores_slots) == min(20, max(0, int((count_f.value or "").strip()))), "Enter number of people living with you (0 or more).", "साथ रहने वालों की संख्या डालें (0 या अधिक)।"),
+        ]
+        for idx, slot in enumerate(cores_slots):
+            rules.extend(
+                [
+                    FieldRule(f"ob_m_{idx}_name", slot["name"], lambda s=slot: bool((s["name"].value or "").strip()), f"Enter Co-Resident #{idx + 1} name.", f"सदस्य #{idx + 1} का नाम लिखें।"),
+                    FieldRule(f"ob_m_{idx}_rel", slot["rel"], lambda s=slot: bool((s["rel"].value or "").strip()), f"Enter relation for Co-Resident #{idx + 1}.", f"सदस्य #{idx + 1} का रिश्ता लिखें।"),
+                    FieldRule(f"ob_m_{idx}_num", slot["id_num"], lambda s=slot: bool((s["id_num"].value or "").strip()), f"Enter ID number for Co-Resident #{idx + 1}.", f"सदस्य #{idx + 1} का पहचान पत्र नंबर डालें।"),
+                    FieldRule(f"ob_m_{idx}_doc", slot["box"], lambda s=slot: bool(s["doc"].data), f"Upload ID file (JPG/PDF <= 2 MB) for Co-Resident #{idx + 1}.", f"सदस्य #{idx + 1} का पहचान पत्र अपलोड करें।", status_label=slot["lbl"]),
+                ]
+            )
+        return rules
+
+    validator = FormValidator(state, body, submit_btn, GREEN, get_rules)
+    v_ref["v"] = validator
+    validator.bind(name_f, home_f, last_f, aadhaar_f, em_name_f, em_phone_f, count_f)
+    validator.refresh(update_page=False)
 
     async def submit(e: ft.ControlEvent) -> None:
         if not owner:
             show_snack(state, "Linked Owner not found.", is_error=True)
             return
+        if not await validator.validate_and_scroll():
+            return
         aad = "".join(c for c in (aadhaar_f.value or "") if c.isdigit())
         em_p = normalize_phone(em_phone_f.value or "")
-        if not (name_f.value or "").strip() or not (home_f.value or "").strip() or not (last_f.value or "").strip():
-            show_snack(state, "Please fill Name, Hometown, and Previous Address.", is_error=True)
-            return
-        if len(aad) != 12 or not aadhaar_doc.data:
-            show_snack(state, "12-digit Aadhaar and Aadhaar JPG/PDF upload (<= 2MB) are required.", is_error=True)
-            return
-        if not (em_name_f.value or "").strip() or len(em_p) != 10:
-            show_snack(state, "Emergency contact name and 10-digit mobile are required.", is_error=True)
-            return
-        raw_cnt = (count_f.value or "").strip()
-        if not raw_cnt.isdigit():
-            show_snack(state, "Please enter number of people living with you (0 or more).", is_error=True)
-            return
-        n = int(raw_cnt)
-        if len(cores_slots) != n:
-            show_snack(state, "Please fill all co-resident details.", is_error=True)
-            return
         for idx, slot in enumerate(cores_slots):
-            if not (slot["name"].value or "").strip() or not (slot["rel"].value or "").strip() or not (slot["id_num"].value or "").strip() or not slot["doc"].data:
-                show_snack(state, f"All fields and ID file are compulsory for Co-Resident #{idx + 1}.", is_error=True)
-                return
             if (slot["age"].value or "").strip():
                 try:
                     parse_whole_number(slot["age"].value, "Age", minimum=0, maximum=120)
@@ -317,6 +341,7 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             state.page.update()
             show_api_error(state, exc)
 
+    submit_btn.on_click = submit
     form_card = card(
         [
             ft.Text("Complete Profile" if lang == "en" else "अपनी जानकारी भरें", size=18, weight=ft.FontWeight.BOLD, color=NAVY),
@@ -325,10 +350,10 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             home_f,
             last_f,
             aadhaar_f,
-            wrap_row([ft.OutlinedButton(content=t("pick_aadhaar", lang), on_click=lambda _: state.page.run_task(pick_doc, state, aadhaar_doc, aadhaar_lbl)), aadhaar_lbl]),
+            aadhaar_box,
             sec_dd,
             sec_num_f,
-            wrap_row([ft.OutlinedButton(content=t("pick_sec_id", lang), on_click=lambda _: state.page.run_task(pick_doc, state, sec_doc, sec_lbl)), sec_lbl]),
+            sec_box,
             ft.Divider(height=8),
             ft.Text("Emergency Contact" if lang == "en" else "आपातकालीन संपर्क", weight=ft.FontWeight.BOLD),
             em_name_f,
@@ -338,11 +363,12 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             count_f,
             cores_col,
             busy,
-            ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF", expand=True, on_click=submit),
+            submit_btn,
         ]
     )
+    body.controls = [_owner_approval_card(owner, "pending", lang, state), form_card, _unapproved_delete_card(state)]
     appbar = make_appbar(state, t("app_name", lang))
-    mount_screen(state, appbar, ft.ListView(expand=True, spacing=12, controls=[_owner_approval_card(owner, "pending", lang, state), form_card, _unapproved_delete_card(state)]))
+    mount_screen(state, appbar, body)
 
 
 async def _fetch_tenant_data(state: AppState) -> Dict[str, Any]:
@@ -455,6 +481,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
         ],
     )
 
+    body = scroll_col([], spacing=10)
     controls: List[ft.Control] = []
 
     if state.tenant_tab == 0:
@@ -504,15 +531,18 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
 
             vac_items.append(ft.OutlinedButton(content=t("cancel_vacate", lang), on_click=cancel_vac))
         else:
-            vd_f = text_field(t("vacate_date", lang), value=date.today().isoformat(), hint="YYYY-MM-DD")
+            vd_f = text_field(t("vacate_date", lang) + " *", value=date.today().isoformat(), hint="YYYY-MM-DD")
             vr_f = text_field(t("vacate_reason", lang))
+            vac_btn = ft.FilledButton(content=t("set_vacate", lang), bgcolor=RED, color="#FFFFFF")
+            vac_v = FormValidator(state, body, vac_btn, RED, lambda: [FieldRule("tv_date", vd_f, lambda: bool((vd_f.value or "").strip()), "Enter vacate date.", "खाली करने की तारीख डालें।")])
+            vac_v.bind(vd_f)
+            vac_v.refresh(update_page=False)
 
-            def set_vac(e: ft.ControlEvent) -> None:
+            async def set_vac(e: ft.ControlEvent) -> None:
+                if not await vac_v.validate_and_scroll():
+                    return
                 d_val = (vd_f.value or "").strip()
                 r_val = (vr_f.value or "").strip()
-                if not d_val:
-                    show_snack(state, "Enter vacate date.", is_error=True)
-                    return
 
                 def mutate(c: Dict[str, Any]) -> None:
                     if c.get("tenant"):
@@ -527,17 +557,18 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     "Vacate notice sent! Syncing...",
                 )
 
-            vac_items.extend([vd_f, vr_f, ft.FilledButton(content=t("set_vacate", lang), bgcolor=RED, color="#FFFFFF", on_click=set_vac)])
+            vac_btn.on_click = set_vac
+            vac_items.extend([vd_f, vr_f, vac_btn])
         controls.append(card(vac_items))
         if tenant.get("approval_status") != "approved":
             controls.append(_unapproved_delete_card(state))
 
     elif state.tenant_tab == 1:
-        mn = text_field("Member Full Name")
-        mr = text_field("Relation")
+        mn = text_field("Member Full Name *")
+        mr = text_field("Relation *")
         ma = int_field("Age (Whole number)", max_length=3)
         mt = ft.Dropdown(
-            label="ID Type",
+            label="ID Type *",
             value="aadhaar",
             options=[
                 ft.DropdownOption(key="aadhaar", text="Aadhaar"),
@@ -547,19 +578,34 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             ],
             expand=True,
         )
-        mnum = text_field("ID Number")
+        mnum = text_field("ID Number *")
         mdoc = PickedDoc()
-        mlbl = ft.Text("Optional JPG/PDF <= 2MB", size=12, color=MUTED)
+        mlbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF <= 2 MB", size=12, color=MUTED)
+        mem_v_ref: Dict[str, Any] = {}
+        mbox = file_upload_box(state, "Upload ID (JPG/PDF) *", mdoc, mlbl, mem_v_ref)
+        mem_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF")
+        mem_v = FormValidator(
+            state,
+            body,
+            mem_btn,
+            BLUE,
+            lambda: [
+                FieldRule("tm_name", mn, lambda: bool((mn.value or "").strip()), "Enter member full name.", "सदस्य का पूरा नाम लिखें।"),
+                FieldRule("tm_rel", mr, lambda: bool((mr.value or "").strip()), "Enter relation.", "रिश्ता लिखें।"),
+                FieldRule("tm_num", mnum, lambda: bool((mnum.value or "").strip()), "Enter ID number.", "पहचान पत्र नंबर डालें।"),
+                FieldRule("tm_doc", mbox, lambda: bool(mdoc.data), "Upload ID document (JPG/PDF, max 2 MB).", "पहचान पत्र अपलोड करें (JPG/PDF, अधिकतम 2 MB)।", status_label=mlbl),
+            ],
+        )
+        mem_v_ref["v"] = mem_v
+        mem_v.bind(mn, mr, mnum)
+        mem_v.refresh(update_page=False)
 
         async def add_mem(e: ft.ControlEvent) -> None:
-            if not (mn.value or "").strip() or not (mr.value or "").strip() or not (mnum.value or "").strip():
-                show_snack(state, "Enter Name, Relation, and ID Number.", is_error=True)
+            if not await mem_v.validate_and_scroll():
                 return
             try:
                 age_val = parse_whole_number(ma.value, "Age", minimum=0, maximum=120) if (ma.value or "").strip() else None
-                path = None
-                if mdoc.data:
-                    path = await state.api.upload_file(f"{tid}/member_{uuid.uuid4().hex[:8]}.{mdoc.ext}", state.access_token, mdoc.data, mdoc.content_type)
+                path = await state.api.upload_file(f"{tid}/member_{uuid.uuid4().hex[:8]}.{mdoc.ext}", state.access_token, mdoc.data, mdoc.content_type)
                 await state.api.insert(
                     "household_members",
                     state.access_token,
@@ -580,6 +626,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             except Exception as exc:
                 show_api_error(state, exc)
 
+        mem_btn.on_click = add_mem
         controls.append(
             card(
                 [
@@ -589,8 +636,8 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     ma,
                     mt,
                     mnum,
-                    wrap_row([ft.OutlinedButton(content="Upload ID", on_click=lambda _: state.page.run_task(pick_doc, state, mdoc, mlbl)), mlbl]),
-                    ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF", on_click=add_mem),
+                    mbox,
+                    mem_btn,
                 ]
             )
         )
@@ -626,8 +673,8 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             )
 
     elif state.tenant_tab == 2:
-        pm_month = text_field(t("billing_month", lang), value=month)
-        pm_amt = int_field(t("amount_paid", lang), value=str(int(float(tenant.get("monthly_rent") or 0)) or ""))
+        pm_month = text_field(t("billing_month", lang) + " *", value=month)
+        pm_amt = int_field(t("amount_paid", lang) + " *", value=str(int(float(tenant.get("monthly_rent") or 0)) or ""))
         pm_mode = ft.Dropdown(
             label=t("payment_method", lang),
             value="cash",
@@ -639,26 +686,50 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             ],
             expand=True,
         )
-        pm_txn = text_field(t("txn_id", lang))
+        pm_txn = text_field(t("txn_id", lang) + " *")
         pm_doc = PickedDoc()
-        pm_lbl = ft.Text("Required JPG/PDF <= 2MB", size=12, color=RED)
+        pm_lbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF <= 2 MB", size=12, color=MUTED)
+        pm_v_ref: Dict[str, Any] = {}
+        pm_box = file_upload_box(state, t("pick_ss", lang) + " *", pm_doc, pm_lbl, pm_v_ref)
         pm_note = text_field(t("note", lang))
         non_cash_box = ft.Column(
             visible=False,
             spacing=8,
-            controls=[pm_txn, wrap_row([ft.OutlinedButton(content=t("pick_ss", lang), on_click=lambda _: state.page.run_task(pick_doc, state, pm_doc, pm_lbl)), pm_lbl])],
+            controls=[pm_txn, pm_box],
         )
         cash_hint = ft.Text("Cash payments stay pending until Owner approval.", size=12, color=AMBER, visible=True)
+        pm_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
+
+        def pm_rules() -> List[FieldRule]:
+            rules = [
+                FieldRule("tp_month", pm_month, lambda: bool((pm_month.value or "").strip()), "Enter billing month (YYYY-MM).", "भुगतान का महीना लिखें।"),
+                FieldRule("tp_amt", pm_amt, lambda: (pm_amt.value or "").strip().isdigit() and int((pm_amt.value or "").strip()) >= 1, "Enter paid amount (at least ₹1).", "राशि दर्ज करें (कम से कम ₹1)।"),
+            ]
+            if (pm_mode.value or "cash") != "cash":
+                rules.extend(
+                    [
+                        FieldRule("tp_txn", pm_txn, lambda: bool((pm_txn.value or "").strip()), "Enter Transaction / Reference ID.", "ट्रांज़ैक्शन आईडी लिखें।"),
+                        FieldRule("tp_doc", pm_box, lambda: bool(pm_doc.data), "Upload payment screenshot (JPG/PDF, max 2 MB).", "पेमेंट स्क्रीनशॉट अपलोड करें (JPG/PDF, अधिकतम 2 MB)।", status_label=pm_lbl),
+                    ]
+                )
+            return rules
+
+        pm_v = FormValidator(state, body, pm_btn, GREEN, pm_rules)
+        pm_v_ref["v"] = pm_v
 
         def on_mode_change(e: ft.ControlEvent) -> None:
             is_cash = pm_mode.value == "cash"
             non_cash_box.visible = not is_cash
             cash_hint.visible = is_cash
-            state.page.update()
+            pm_v.refresh()
 
         pm_mode.on_select = on_mode_change
+        pm_v.bind(pm_month, pm_amt, pm_txn)
+        pm_v.refresh(update_page=False)
 
         async def log_pay(e: ft.ControlEvent) -> None:
+            if not await pm_v.validate_and_scroll():
+                return
             try:
                 amt = parse_whole_number(pm_amt.value or "", "Amount", minimum=1)
                 mode = pm_mode.value or "cash"
@@ -666,9 +737,6 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                 ss_path = None
                 if mode != "cash":
                     txn = (pm_txn.value or "").strip()
-                    if not txn or not pm_doc.data:
-                        show_snack(state, "Transaction ID and Screenshot (JPG/PDF <= 2MB) are required.", is_error=True)
-                        return
                     ss_path = await state.api.upload_file(f"{tid}/payments/{uuid.uuid4().hex[:10]}.{pm_doc.ext}", state.access_token, pm_doc.data, pm_doc.content_type)
                 await state.api.insert(
                     "payments",
@@ -693,6 +761,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             except Exception as exc:
                 show_api_error(state, exc)
 
+        pm_btn.on_click = log_pay
         controls.append(
             card(
                 [
@@ -704,7 +773,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     cash_hint,
                     non_cash_box,
                     pm_note,
-                    ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF", on_click=log_pay),
+                    pm_btn,
                 ]
             )
         )
@@ -785,4 +854,5 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             )
 
     appbar = make_appbar(state, t("app_name", lang))
-    mount_screen(state, appbar, ft.ListView(expand=True, spacing=10, controls=controls), navbar=navbar)
+    body.controls = controls
+    mount_screen(state, appbar, body, navbar=navbar)

@@ -51,13 +51,14 @@
 
     if (isCash) {
       box.style.display = "none";
-      if (txnInput) { txnInput.required = false; txnInput.disabled = true; }
-      if (ssInput) { ssInput.required = false; ssInput.disabled = true; }
+      if (txnInput) { txnInput.required = false; txnInput.disabled = true; setFieldMissingState(txnInput, false); }
+      if (ssInput) { ssInput.required = false; ssInput.disabled = true; setFieldMissingState(ssInput, false); setFileMessage(ssInput, "", false); }
     } else {
       box.style.display = "block";
       if (txnInput) { txnInput.disabled = false; txnInput.required = true; }
       if (ssInput) { ssInput.disabled = false; ssInput.required = requireSs; }
     }
+    if (selectEl.form) updateFormSubmitState(selectEl.form);
   }
 
   document.querySelectorAll("select[data-txn-target]").forEach(function (sel) {
@@ -149,6 +150,9 @@
     }
     while (container.children.length > count) {
       container.removeChild(container.lastElementChild);
+    }
+    if (inputEl.form) {
+      updateFormSubmitState(inputEl.form);
     }
   }
 
@@ -285,7 +289,11 @@
     adminSearchInp.addEventListener("input", applyAdminSearch);
   }
 
-  // 5. Strict JPG & PDF (<= 2 MB) Client Validation + Gentle JPEG Compression
+  // 5. Inline JPG & PDF (<= 2 MB) Validation, Mandatory Column Highlight & Scroll, + Compression
+  function getLang() {
+    return document.documentElement.lang === "hi" ? "hi" : "en";
+  }
+
   function isAllowedFile(file) {
     var name = (file.name || "").toLowerCase();
     var type = (file.type || "").toLowerCase();
@@ -294,20 +302,63 @@
     return okExt && okType;
   }
 
+  function setFileMessage(inp, text, isError) {
+    var grp = inp.closest(".form-group") || inp.parentNode;
+    if (!grp) return;
+    var el = grp.querySelector('[data-file-msg="1"]');
+    if (!text) {
+      if (el) el.remove();
+      inp.dataset.fileError = "";
+      return;
+    }
+    if (!el) {
+      el = document.createElement("div");
+      el.setAttribute("data-file-msg", "1");
+      if (inp.nextSibling) grp.insertBefore(el, inp.nextSibling);
+      else grp.appendChild(el);
+    }
+    el.className = isError ? "file-error-msg" : "file-ok-msg";
+    el.textContent = text;
+    inp.dataset.fileError = isError ? "1" : "";
+  }
+
   function validateFileInput(inp) {
-    if (!inp.files || !inp.files[0]) return true;
+    if (!inp.files || !inp.files[0]) {
+      setFileMessage(inp, "", false);
+      if (inp.form) updateFormSubmitState(inp.form);
+      return true;
+    }
     var f = inp.files[0];
-    var lang = document.documentElement.lang === "hi" ? "hi" : "en";
+    var lang = getLang();
     if (!isAllowedFile(f)) {
-      alert(lang === "hi" ? "केवल JPG या PDF फ़ाइल ही अपलोड करें।" : "Only JPG and PDF files are supported.");
       inp.value = "";
+      setFileMessage(
+        inp,
+        lang === "hi" ? "केवल JPG या PDF फ़ाइल ही अपलोड करें।" : "Only JPG and PDF files are supported.",
+        true
+      );
+      setFieldMissingState(inp, true, "");
+      if (inp.form) updateFormSubmitState(inp.form);
       return false;
     }
     if (f.size > MAX_BYTES) {
-      alert(lang === "hi" ? "फ़ाइल का आकार 2 MB से अधिक नहीं होना चाहिए।" : "File size must not exceed 2 MB.");
+      var mb = (f.size / (1024 * 1024)).toFixed(2);
       inp.value = "";
+      setFileMessage(
+        inp,
+        lang === "hi"
+          ? "फ़ाइल का आकार 2 MB से अधिक है (" + mb + " MB)। कृपया 2 MB से छोटी फ़ाइल चुनें।"
+          : "File size exceeds 2 MB limit (" + mb + " MB). Please choose a smaller file.",
+        true
+      );
+      setFieldMissingState(inp, true, "");
+      if (inp.form) updateFormSubmitState(inp.form);
       return false;
     }
+    var kb = Math.max(1, Math.round(f.size / 1024));
+    setFileMessage(inp, "✓ " + f.name + " (" + kb + " KB)", false);
+    setFieldMissingState(inp, false);
+    if (inp.form) updateFormSubmitState(inp.form);
     return true;
   }
 
@@ -319,6 +370,162 @@
     });
   }
   bindFileValidators(document);
+
+  function isControlVisible(el) {
+    if (!el || el.disabled || el.type === "hidden") return false;
+    if (el.closest('[style*="display: none"], [style*="display:none"], [hidden]')) return false;
+    if (el.closest("details") && !el.closest("details").open) return false;
+    return true;
+  }
+
+  function isFieldComplete(el) {
+    if (!el || el.disabled) return true;
+    if (el.type === "file") {
+      if (!el.required) return true;
+      if (el.dataset.fileError === "1") return false;
+      return !!(el.files && el.files.length > 0 && isAllowedFile(el.files[0]) && el.files[0].size <= MAX_BYTES);
+    }
+    var val = (el.value || "").trim();
+    if (el.required) {
+      return val !== "" && el.checkValidity();
+    }
+    if (val !== "" && !el.checkValidity()) {
+      return false;
+    }
+    return true;
+  }
+
+  function getMissingMessage(el) {
+    var lang = getLang();
+    if (el.type === "file") {
+      return lang === "hi"
+        ? "यह अनिवार्य दस्तावेज़ (JPG/PDF, अधिकतम 2 MB) अपलोड करें।"
+        : "Please upload this mandatory document (JPG/PDF, max 2 MB).";
+    }
+    var val = (el.value || "").trim();
+    if (val !== "" && !el.checkValidity()) {
+      return lang === "hi"
+        ? "कृपया इस कॉलम में सही और पूरा विवरण भरें।"
+        : "Please enter complete valid details in this mandatory column.";
+    }
+    return lang === "hi"
+      ? "यह अनिवार्य कॉलम भरा नहीं गया है — कृपया इसे भरें।"
+      : "This mandatory column is not filled — please fill it.";
+  }
+
+  function setFieldMissingState(el, isMissing, customMsg) {
+    var grp = el.closest(".form-group");
+    if (!grp) return;
+    var hint = grp.querySelector('[data-missing-hint="1"]');
+    var hasFileErr = !!grp.querySelector(".file-error-msg");
+    if (isMissing) {
+      grp.classList.add("field-missing");
+      var cardEl = grp.closest(".tenant-item");
+      if (cardEl) cardEl.classList.add("card-missing");
+      if (customMsg && !hasFileErr) {
+        if (!hint) {
+          hint = document.createElement("div");
+          hint.className = "field-missing-hint";
+          hint.setAttribute("data-missing-hint", "1");
+          grp.appendChild(hint);
+        }
+        hint.textContent = customMsg;
+      } else if (hint && !customMsg) {
+        hint.remove();
+      }
+    } else {
+      if (!hasFileErr) grp.classList.remove("field-missing");
+      if (hint) hint.remove();
+      var parentCard = grp.closest(".tenant-item");
+      if (parentCard && !parentCard.querySelector(".form-group.field-missing")) {
+        parentCard.classList.remove("card-missing");
+      }
+    }
+  }
+
+  function getMissingFields(form) {
+    var controls = Array.from(form.querySelectorAll("input, select, textarea"));
+    return controls.filter(function (el) {
+      return isControlVisible(el) && !isFieldComplete(el);
+    });
+  }
+
+  function updateFormSubmitState(form) {
+    if (!form || form.dataset.ksValidate !== "1") return;
+    var btns = Array.from(form.querySelectorAll('button[type="submit"]'));
+    if (!btns.length) return;
+    var missing = getMissingFields(form);
+    var lang = getLang();
+    var incomplete = missing.length > 0;
+    btns.forEach(function (btn) {
+      if (incomplete) {
+        btn.classList.add("btn-incomplete");
+        btn.setAttribute("aria-disabled", "true");
+        btn.title = lang === "hi"
+          ? "कृपया पहले सभी अनिवार्य (*) कॉलम भरें"
+          : "Please fill all mandatory (*) fields first";
+      } else {
+        btn.classList.remove("btn-incomplete");
+        btn.removeAttribute("aria-disabled");
+        btn.removeAttribute("title");
+      }
+    });
+  }
+
+  function focusAndScrollMissing(missing) {
+    if (!missing || !missing.length) return;
+    var first = missing[0];
+    var det = first.closest("details");
+    if (det) det.open = true;
+    var target = first.closest(".form-group") || first;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(function () {
+      try { first.focus({ preventScroll: true }); } catch (_e) {}
+    }, 180);
+  }
+
+  document.querySelectorAll("form").forEach(function (form) {
+    if (form.getAttribute("data-no-reload-search") === "1") return;
+    if ((form.getAttribute("method") || "get").toLowerCase() !== "post") return;
+    var hasRequired = !!form.querySelector("[required], [data-coresident-target], [data-txn-target]");
+    if (!hasRequired) return;
+
+    form.dataset.ksValidate = "1";
+    form.setAttribute("novalidate", "novalidate");
+    updateFormSubmitState(form);
+
+    form.addEventListener("input", function (e) {
+      var target = e.target;
+      if (target && isFieldComplete(target)) setFieldMissingState(target, false);
+      updateFormSubmitState(form);
+    });
+
+    form.addEventListener("change", function (e) {
+      var target = e.target;
+      if (target && target.type !== "file" && isFieldComplete(target)) setFieldMissingState(target, false);
+      updateFormSubmitState(form);
+    });
+
+    form.addEventListener("submit", function (e) {
+      if (form.dataset.compressedDone === "1") return;
+      Array.from(form.querySelectorAll("input, select, textarea")).forEach(function (el) {
+        if (el.type === "file") return;
+        if (!isControlVisible(el) || isFieldComplete(el)) {
+          setFieldMissingState(el, false);
+        }
+      });
+      var missing = getMissingFields(form);
+      if (missing.length > 0) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        missing.forEach(function (el) {
+          setFieldMissingState(el, true, getMissingMessage(el));
+        });
+        focusAndScrollMissing(missing);
+        updateFormSubmitState(form);
+      }
+    });
+  });
 
   function compressJpegFile(file) {
     return new Promise(function (resolve) {

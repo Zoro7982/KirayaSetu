@@ -190,3 +190,19 @@ def test_vacate_old_tenants_and_delete_routes_require_auth():
     assert "openAdminActionModal" in admin_tpl
     assert "admin_delete_tenant_warning" in admin_tpl
     assert "admin_perm_delete_owner_warning" in admin_tpl
+
+
+def test_inline_file_error_and_mandatory_validation_assets():
+    js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    css = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+    base_tpl = (BASE_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+
+    assert "styles.css?v=5" in base_tpl
+    assert "app.js?v=6" in base_tpl
+    assert "alert(" not in js
+    assert "file-error-msg" in js
+    assert "btn-incomplete" in js
+    assert "field-missing" in js
+    assert "scrollIntoView" in js
+    assert ".form-group.field-missing" in css
+    assert ".btn.btn-incomplete" in css

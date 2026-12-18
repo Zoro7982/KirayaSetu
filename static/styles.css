@@ -233,7 +233,40 @@ a:hover { text-decoration: underline; }
 .badge-rejected, .badge-unpaid { background: var(--danger-bg); color: var(--danger); }
 .badge-info { background: var(--info-bg); color: var(--info); }
 
-.form-group { margin-bottom: 14px; }
+.form-group {
+  margin-bottom: 14px;
+  scroll-margin-top: 84px;
+  scroll-margin-bottom: 84px;
+}
+.form-group.field-missing label {
+  font-weight: 900;
+  color: var(--danger);
+  font-size: 15px;
+}
+.form-group.field-missing input,
+.form-group.field-missing select,
+.form-group.field-missing textarea {
+  border: 2.5px solid var(--danger);
+  background: #fff5f5;
+  font-weight: 700;
+}
+.tenant-item.card-missing {
+  border: 2.5px solid var(--danger);
+  background: #fff8f8;
+}
+.file-error-msg,
+.field-missing-hint {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--danger);
+  margin-top: 5px;
+}
+.file-ok-msg {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--success);
+  margin-top: 5px;
+}
 label {
   display: block;
   font-weight: 700;
@@ -284,6 +317,11 @@ input:focus, select:focus, textarea:focus {
   text-align: center;
 }
 .btn:hover { text-decoration: none; }
+.btn.btn-incomplete {
+  opacity: 0.56;
+  filter: grayscale(28%);
+  cursor: not-allowed;
+}
 .btn-block { width: 100%; }
 .btn-primary { background: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-dark); }

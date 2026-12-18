@@ -10,11 +10,14 @@ from ui_helpers import (
     MUTED,
     NAVY,
     AppState,
+    FieldRule,
+    FormValidator,
     card,
     int_field,
     make_appbar,
     mount_screen,
     save_session,
+    scroll_col,
     show_api_error,
     show_snack,
     text_field,
@@ -102,17 +105,27 @@ async def render_login_screen(
     phone_f = int_field(t("mobile", lang), max_length=10)
     pin_f = int_field(t("pin", lang), max_length=4, password=True)
     busy_bar = ft.ProgressBar(visible=False)
+    login_btn = ft.FilledButton(content=t("login", lang), bgcolor=BLUE, color="#FFFFFF", expand=True)
+    body = scroll_col([])
+
+    validator = FormValidator(
+        state,
+        body,
+        login_btn,
+        BLUE,
+        lambda: [
+            FieldRule("login_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
+            FieldRule("login_pin", pin_f, lambda: len((pin_f.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"),
+        ],
+    )
+    validator.bind(phone_f, pin_f)
+    validator.refresh(update_page=False)
 
     async def do_login(e: ft.ControlEvent) -> None:
+        if not await validator.validate_and_scroll():
+            return
         p = normalize_phone(phone_f.value or "")
         pin = (pin_f.value or "").strip()
-        if len(p) != 10 or len(pin) != 4:
-            show_snack(
-                state,
-                "Please enter 10-digit mobile and 4-digit PIN." if lang == "en" else "कृपया 10-अंक का मोबाइल और 4-अंक का पिन डालें।",
-                is_error=True,
-            )
-            return
         busy_bar.visible = True
         state.page.update()
         try:
@@ -130,6 +143,8 @@ async def render_login_screen(
             busy_bar.visible = False
             state.page.update()
             show_api_error(state, exc)
+
+    login_btn.on_click = do_login
 
     async def on_long_press_logo(e: ft.ControlEvent) -> None:
         await open_hidden_admin_dialog(state)
@@ -152,13 +167,7 @@ async def render_login_screen(
             phone_f,
             pin_f,
             busy_bar,
-            ft.FilledButton(
-                content=t("login", lang),
-                bgcolor=BLUE,
-                color="#FFFFFF",
-                expand=True,
-                on_click=do_login,
-            ),
+            login_btn,
             ft.Divider(height=12),
             ft.OutlinedButton(
                 content=t("register_tenant", lang),
@@ -177,7 +186,7 @@ async def render_login_screen(
         ]
     )
 
-    body = ft.ListView(expand=True, spacing=12, controls=[hero, login_card])
+    body.controls = [hero, login_card]
     appbar = make_appbar(state, t("app_name", lang), show_logout=False, on_title_long_press=on_long_press_logo)
     mount_screen(state, appbar, body)
 
@@ -204,20 +213,33 @@ async def render_register_tenant_screen(state: AppState, go_login: Callable[[], 
         value=owners[0]["id"] if owners else None,
         expand=True,
     )
-    name_f = text_field(t("full_name", lang))
-    phone_f = int_field(t("mobile", lang), max_length=10)
-    pin_f = int_field(t("pin", lang), max_length=4, password=True)
+    name_f = text_field(t("full_name", lang) + " *")
+    phone_f = int_field(t("mobile", lang) + " *", max_length=10)
+    pin_f = int_field(t("pin", lang) + " *", max_length=4, password=True)
     busy = ft.ProgressBar(visible=False)
+    submit_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
+    body = scroll_col([])
+
+    validator = FormValidator(
+        state,
+        body,
+        submit_btn,
+        GREEN,
+        lambda: [
+            FieldRule("rt_owner", owner_dd, lambda: bool(owner_dd.value), "Select a Property Owner.", "मकान मालिक चुनें।"),
+            FieldRule("rt_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter your full name.", "अपना पूरा नाम लिखें।"),
+            FieldRule("rt_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
+            FieldRule("rt_pin", pin_f, lambda: len((pin_f.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"),
+        ],
+    )
+    validator.bind(owner_dd, name_f, phone_f, pin_f)
+    validator.refresh(update_page=False)
 
     async def submit(e: ft.ControlEvent) -> None:
-        if not owner_dd.value or not (name_f.value or "").strip():
-            show_snack(state, "Select property and enter full name.", is_error=True)
+        if not await validator.validate_and_scroll():
             return
         p = normalize_phone(phone_f.value or "")
         pin = (pin_f.value or "").strip()
-        if len(p) != 10 or len(pin) != 4:
-            show_snack(state, "Enter 10-digit mobile and 4-digit PIN.", is_error=True)
-            return
         busy.visible = True
         state.page.update()
         try:
@@ -241,6 +263,7 @@ async def render_register_tenant_screen(state: AppState, go_login: Callable[[], 
             state.page.update()
             show_api_error(state, exc)
 
+    submit_btn.on_click = submit
     form_card = card(
         [
             ft.Text(t("register_tenant", lang), size=18, weight=ft.FontWeight.BOLD, color=NAVY),
@@ -251,34 +274,48 @@ async def render_register_tenant_screen(state: AppState, go_login: Callable[[], 
             busy,
             wrap_row(
                 [
-                    ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF", on_click=submit),
+                    submit_btn,
                     ft.OutlinedButton(content="Back", on_click=lambda _: state.page.run_task(go_login)),
                 ]
             ),
         ]
     )
+    body.controls = [form_card]
     appbar = make_appbar(state, t("register_tenant", lang), show_logout=False, back_cb=go_login)
-    mount_screen(state, appbar, ft.ListView(expand=True, spacing=12, controls=[form_card]))
+    mount_screen(state, appbar, body)
 
 
 async def render_register_owner_screen(state: AppState, go_login: Callable[[], Awaitable[None]]) -> None:
     lang = state.lang
-    name_f = text_field(t("full_name", lang))
-    prop_f = text_field(t("property_name", lang))
+    name_f = text_field(t("full_name", lang) + " *")
+    prop_f = text_field(t("property_name", lang) + " *")
     addr_f = text_field(t("property_addr", lang), multiline=True)
-    phone_f = int_field(t("mobile", lang), max_length=10)
-    pin_f = int_field(t("pin", lang), max_length=4, password=True)
+    phone_f = int_field(t("mobile", lang) + " *", max_length=10)
+    pin_f = int_field(t("pin", lang) + " *", max_length=4, password=True)
     busy = ft.ProgressBar(visible=False)
+    submit_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF")
+    body = scroll_col([])
+
+    validator = FormValidator(
+        state,
+        body,
+        submit_btn,
+        BLUE,
+        lambda: [
+            FieldRule("ro_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter your full name.", "अपना पूरा नाम लिखें।"),
+            FieldRule("ro_prop", prop_f, lambda: bool((prop_f.value or "").strip()), "Enter building/property name.", "घर / बिल्डिंग का नाम लिखें।"),
+            FieldRule("ro_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
+            FieldRule("ro_pin", pin_f, lambda: len((pin_f.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"),
+        ],
+    )
+    validator.bind(name_f, prop_f, phone_f, pin_f)
+    validator.refresh(update_page=False)
 
     async def submit(e: ft.ControlEvent) -> None:
-        if not (name_f.value or "").strip() or not (prop_f.value or "").strip():
-            show_snack(state, "Enter your name and house/building name.", is_error=True)
+        if not await validator.validate_and_scroll():
             return
         p = normalize_phone(phone_f.value or "")
         pin = (pin_f.value or "").strip()
-        if len(p) != 10 or len(pin) != 4:
-            show_snack(state, "Enter 10-digit mobile and 4-digit PIN.", is_error=True)
-            return
         busy.visible = True
         state.page.update()
         try:
@@ -303,6 +340,7 @@ async def render_register_owner_screen(state: AppState, go_login: Callable[[], A
             state.page.update()
             show_api_error(state, exc)
 
+    submit_btn.on_click = submit
     form_card = card(
         [
             ft.Text(t("register_owner", lang), size=18, weight=ft.FontWeight.BOLD, color=NAVY),
@@ -314,11 +352,12 @@ async def render_register_owner_screen(state: AppState, go_login: Callable[[], A
             busy,
             wrap_row(
                 [
-                    ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF", on_click=submit),
+                    submit_btn,
                     ft.OutlinedButton(content="Back", on_click=lambda _: state.page.run_task(go_login)),
                 ]
             ),
         ]
     )
+    body.controls = [form_card]
     appbar = make_appbar(state, t("register_owner", lang), show_logout=False, back_cb=go_login)
-    mount_screen(state, appbar, ft.ListView(expand=True, spacing=12, controls=[form_card]))
+    mount_screen(state, appbar, body)
