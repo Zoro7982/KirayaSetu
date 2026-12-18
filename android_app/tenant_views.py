@@ -507,59 +507,60 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             )
         )
 
-        # Room Vacate Notice card
-        vac_date_val = str(tenant.get("vacate_date") or "")
-        vac_items: List[ft.Control] = [ft.Text(t("vacate_title", lang), size=16, weight=ft.FontWeight.BOLD, color=NAVY)]
-        if vac_date_val:
-            vac_items.append(ft.Text(f"{t('vacate_date', lang)}: {vac_date_val} ({tenant.get('vacate_requested_by', '')})", color=RED, weight=ft.FontWeight.BOLD))
-            if tenant.get("vacate_reason"):
-                vac_items.append(ft.Text(f"Reason: {tenant['vacate_reason']}", size=13))
+        # Room Vacate Notice card (only after profile approval)
+        if tenant.get("approval_status") == "approved":
+            vac_date_val = str(tenant.get("vacate_date") or "")
+            vac_items: List[ft.Control] = [ft.Text(t("vacate_title", lang), size=16, weight=ft.FontWeight.BOLD, color=NAVY)]
+            if vac_date_val:
+                vac_items.append(ft.Text(f"{t('vacate_date', lang)}: {vac_date_val} ({tenant.get('vacate_requested_by', '')})", color=RED, weight=ft.FontWeight.BOLD))
+                if tenant.get("vacate_reason"):
+                    vac_items.append(ft.Text(f"Reason: {tenant['vacate_reason']}", size=13))
 
-            def cancel_vac(e: ft.ControlEvent) -> None:
-                def mutate(c: Dict[str, Any]) -> None:
-                    if c.get("tenant"):
-                        c["tenant"]["vacate_date"] = None
-                        c["tenant"]["vacate_reason"] = ""
-                        c["tenant"]["vacate_requested_by"] = None
+                def cancel_vac(e: ft.ControlEvent) -> None:
+                    def mutate(c: Dict[str, Any]) -> None:
+                        if c.get("tenant"):
+                            c["tenant"]["vacate_date"] = None
+                            c["tenant"]["vacate_reason"] = ""
+                            c["tenant"]["vacate_requested_by"] = None
 
-                _run_optimistic_tenant(
-                    state,
-                    mutate,
-                    lambda: state.api.rpc("cancel_vacate_notice", state.access_token, {"p_tenant_id": tid}),
-                    "Vacate notice cancelled! Syncing...",
-                )
+                    _run_optimistic_tenant(
+                        state,
+                        mutate,
+                        lambda: state.api.rpc("cancel_vacate_notice", state.access_token, {"p_tenant_id": tid}),
+                        "Vacate notice cancelled! Syncing...",
+                    )
 
-            vac_items.append(ft.OutlinedButton(content=t("cancel_vacate", lang), on_click=cancel_vac))
-        else:
-            vd_f = text_field(t("vacate_date", lang) + " *", value=date.today().isoformat(), hint="YYYY-MM-DD")
-            vr_f = text_field(t("vacate_reason", lang))
-            vac_btn = ft.FilledButton(content=t("set_vacate", lang), bgcolor=RED, color="#FFFFFF")
-            vac_v = FormValidator(state, body, vac_btn, RED, lambda: [FieldRule("tv_date", vd_f, lambda: bool((vd_f.value or "").strip()), "Enter vacate date.", "खाली करने की तारीख डालें।")])
-            vac_v.bind(vd_f)
-            vac_v.refresh(update_page=False)
+                vac_items.append(ft.OutlinedButton(content=t("cancel_vacate", lang), on_click=cancel_vac))
+            else:
+                vd_f = text_field(t("vacate_date", lang) + " *", value=date.today().isoformat(), hint="YYYY-MM-DD")
+                vr_f = text_field(t("vacate_reason", lang))
+                vac_btn = ft.FilledButton(content=t("set_vacate", lang), bgcolor=RED, color="#FFFFFF")
+                vac_v = FormValidator(state, body, vac_btn, RED, lambda: [FieldRule("tv_date", vd_f, lambda: bool((vd_f.value or "").strip()), "Enter vacate date.", "खाली करने की तारीख डालें।")])
+                vac_v.bind(vd_f)
+                vac_v.refresh(update_page=False)
 
-            async def set_vac(e: ft.ControlEvent) -> None:
-                if not await vac_v.validate_and_scroll():
-                    return
-                d_val = (vd_f.value or "").strip()
-                r_val = (vr_f.value or "").strip()
+                async def set_vac(e: ft.ControlEvent) -> None:
+                    if not await vac_v.validate_and_scroll():
+                        return
+                    d_val = (vd_f.value or "").strip()
+                    r_val = (vr_f.value or "").strip()
 
-                def mutate(c: Dict[str, Any]) -> None:
-                    if c.get("tenant"):
-                        c["tenant"]["vacate_date"] = d_val
-                        c["tenant"]["vacate_reason"] = r_val
-                        c["tenant"]["vacate_requested_by"] = "tenant"
+                    def mutate(c: Dict[str, Any]) -> None:
+                        if c.get("tenant"):
+                            c["tenant"]["vacate_date"] = d_val
+                            c["tenant"]["vacate_reason"] = r_val
+                            c["tenant"]["vacate_requested_by"] = "tenant"
 
-                _run_optimistic_tenant(
-                    state,
-                    mutate,
-                    lambda: state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tid, "p_vacate_date": d_val, "p_reason": r_val}),
-                    "Vacate notice sent! Syncing...",
-                )
+                    _run_optimistic_tenant(
+                        state,
+                        mutate,
+                        lambda: state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tid, "p_vacate_date": d_val, "p_reason": r_val}),
+                        "Vacate notice sent! Syncing...",
+                    )
 
-            vac_btn.on_click = set_vac
-            vac_items.extend([vd_f, vr_f, vac_btn])
-        controls.append(card(vac_items))
+                vac_btn.on_click = set_vac
+                vac_items.extend([vd_f, vr_f, vac_btn])
+            controls.append(card(vac_items))
         if tenant.get("approval_status") != "approved":
             controls.append(_unapproved_delete_card(state))
 
@@ -846,7 +847,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                 card(
                     [
                         wrap_row([ft.Text(n.get("title_hi") if lang == "hi" else n.get("title_en"), weight=ft.FontWeight.BOLD, size=14), status_badge("unread" if not n.get("is_read") else "read")]),
-                        ft.Text(n.get("body_hi") if lang == "hi" else n.get("body_en"), size=13),
+                        ft.Text((n.get("message_hi") or n.get("body_hi") or "") if lang == "hi" else (n.get("message_en") or n.get("body_en") or ""), size=13),
                         ft.OutlinedButton(content="Mark Read", on_click=mark_read) if not n.get("is_read") else ft.Container(height=0),
                     ],
                     bgcolor="#FFFDF5" if not n.get("is_read") else "#FFFFFF",

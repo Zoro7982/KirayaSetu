@@ -206,3 +206,21 @@ def test_inline_file_error_and_mandatory_validation_assets():
     assert "scrollIntoView" in js
     assert ".form-group.field-missing" in css
     assert ".btn.btn-incomplete" in css
+
+
+def test_vacate_approval_guard_rent_messages_and_android_back():
+    t_dash = (BASE_DIR / "templates" / "tenant" / "dashboard.html").read_text(encoding="utf-8")
+    o_det = (BASE_DIR / "templates" / "owner" / "tenant_detail.html").read_text(encoding="utf-8")
+    mig10 = (BASE_DIR / "supabase" / "migrations" / "0010_rent_notification_and_vacate_guard.sql").read_text(encoding="utf-8")
+    app_main_src = (BASE_DIR / "app" / "main.py").read_text(encoding="utf-8")
+    and_main = (BASE_DIR / "android_app" / "main.py").read_text(encoding="utf-8")
+
+    assert "tenant.approval_status == 'approved'" in t_dash
+    assert "tenant.approval_status == 'approved'" in o_det
+    assert "Your monthly rent is" in mig10
+    assert "Rent Increased" in mig10
+    assert "Rent Decreased" in mig10
+    assert "v_row.approval_status <> 'approved'" in mig10
+    assert "Room vacate option is only available after" in app_main_src
+    assert "on_confirm_pop" in and_main
+    assert "confirm_pop(False)" in and_main

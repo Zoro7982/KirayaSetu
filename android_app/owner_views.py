@@ -448,7 +448,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             try:
                 val = parse_whole_number(rent_f.value or "", "Monthly rent", minimum=0)
                 await state.api.rpc("owner_update_rent", state.access_token, {"p_tenant_id": tenant_id, "p_new_rent": val, "p_reason": (r_reason.value or "").strip()})
-                show_snack(state, "Rent updated! Tenant notified if increased.")
+                show_snack(state, "Rent updated! Tenant notified.")
                 await _render_tenant_detail(state, owner, tenant_id)
             except Exception as exc:
                 show_api_error(state, exc)
@@ -551,69 +551,70 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         pay_btn.on_click = add_pay
         controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_a, pm_mode, pm_txn_box, pay_btn]))
 
-        # Vacate notice & Confirm Vacated
-        vd_f = text_field(t("vacate_date", lang), value=str(tenant.get("vacate_date") or date.today().isoformat()))
-        vr_f = text_field(t("vacate_reason", lang), value=str(tenant.get("vacate_reason") or ""))
+        # Vacate notice & Confirm Vacated (only after profile approval)
+        if tenant.get("approval_status") == "approved":
+            vd_f = text_field(t("vacate_date", lang), value=str(tenant.get("vacate_date") or date.today().isoformat()))
+            vr_f = text_field(t("vacate_reason", lang), value=str(tenant.get("vacate_reason") or ""))
 
-        async def do_set_vac(e: ft.ControlEvent) -> None:
-            try:
-                await state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tenant_id, "p_vacate_date": (vd_f.value or "").strip(), "p_reason": (vr_f.value or "").strip()})
-                show_snack(state, "Vacate date set and tenant alerted!")
-                await _render_tenant_detail(state, owner, tenant_id)
-            except Exception as exc:
-                show_api_error(state, exc)
+            async def do_set_vac(e: ft.ControlEvent) -> None:
+                try:
+                    await state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tenant_id, "p_vacate_date": (vd_f.value or "").strip(), "p_reason": (vr_f.value or "").strip()})
+                    show_snack(state, "Vacate date set and tenant alerted!")
+                    await _render_tenant_detail(state, owner, tenant_id)
+                except Exception as exc:
+                    show_api_error(state, exc)
 
-        def do_confirm_vac() -> None:
-            def mutate(c: Dict[str, Any]) -> None:
-                moved = None
-                keep = []
-                for x in c["active_tenants"]:
-                    if x["id"] == tenant_id:
-                        moved = dict(x)
-                        moved["lifecycle_status"] = "vacated"
-                        moved["vacated_at"] = datetime.now(timezone.utc).isoformat()
-                    else:
-                        keep.append(x)
-                c["active_tenants"] = keep
-                if moved:
-                    c["old_tenants"].insert(0, moved)
+            def do_confirm_vac() -> None:
+                def mutate(c: Dict[str, Any]) -> None:
+                    moved = None
+                    keep = []
+                    for x in c["active_tenants"]:
+                        if x["id"] == tenant_id:
+                            moved = dict(x)
+                            moved["lifecycle_status"] = "vacated"
+                            moved["vacated_at"] = datetime.now(timezone.utc).isoformat()
+                        else:
+                            keep.append(x)
+                    c["active_tenants"] = keep
+                    if moved:
+                        c["old_tenants"].insert(0, moved)
 
-            state.extra.pop("owner_subview", None)
-            state.owner_tab = 3
-            _run_optimistic_owner(
-                state,
-                mutate,
-                lambda: state.api.invoke("auth-pin", {"action": "owner_confirm_vacate", "tenant_id": tenant_id}, state.access_token),
-                "Tenant vacated! Saved in Old Tenants (syncing)...",
-            )
+                state.extra.pop("owner_subview", None)
+                state.owner_tab = 3
+                _run_optimistic_owner(
+                    state,
+                    mutate,
+                    lambda: state.api.invoke("auth-pin", {"action": "owner_confirm_vacate", "tenant_id": tenant_id}, state.access_token),
+                    "Tenant vacated! Saved in Old Tenants (syncing)...",
+                )
 
-        controls.append(
-            card(
-                [
-                    ft.Text(t("vacate_title", lang), weight=ft.FontWeight.BOLD, color=NAVY),
-                    vd_f,
-                    vr_f,
-                    wrap_row(
-                        [
-                            ft.OutlinedButton(content=t("set_vacate", lang), on_click=do_set_vac),
-                            ft.FilledButton(
-                                content=t("confirm_vacated", lang),
-                                bgcolor=AMBER,
-                                color="#FFFFFF",
-                                on_click=lambda _: show_confirm(
-                                    state,
-                                    t("confirm_vacated", lang),
-                                    "Confirm tenant has vacated? Their login account will be deleted and data saved in Old Tenants for 6 months.",
-                                    t("confirm_vacated", lang),
-                                    do_confirm_vac,
-                                    danger=True,
+            controls.append(
+                card(
+                    [
+                        ft.Text(t("vacate_title", lang), weight=ft.FontWeight.BOLD, color=NAVY),
+                        vd_f,
+                        vr_f,
+                        wrap_row(
+                            [
+                                ft.OutlinedButton(content=t("set_vacate", lang), on_click=do_set_vac),
+                                ft.FilledButton(
+                                    content=t("confirm_vacated", lang),
+                                    bgcolor=AMBER,
+                                    color="#FFFFFF",
+                                    on_click=lambda _: show_confirm(
+                                        state,
+                                        t("confirm_vacated", lang),
+                                        "Confirm tenant has vacated? Their login account will be deleted and data saved in Old Tenants for 6 months.",
+                                        t("confirm_vacated", lang),
+                                        do_confirm_vac,
+                                        danger=True,
+                                    ),
                                 ),
-                            ),
-                        ]
-                    ),
-                ]
+                            ]
+                        ),
+                    ]
+                )
             )
-        )
 
         # Delete Tenant with explicit warning (optimistic + background sync)
         def do_delete_tenant() -> None:

@@ -1313,8 +1313,8 @@ async def owner_set_rent(
     return redirect_with_flash(
         f"/owner/tenants/{tenant_id}",
         "success",
-        "Monthly rent updated! Tenant notified if rent increased.",
-        "किराया अपडेट हो गया! किराया बढ़ने पर किरायेदार को सूचना भेज दी गई है।",
+        "Monthly rent updated! Tenant has been notified.",
+        "मासिक किराया अपडेट हो गया! किरायेदार को सूचना भेज दी गई है।",
         user,
     )
 
@@ -1525,6 +1525,15 @@ async def owner_set_vacate_notice(
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
     try:
+        t_row = await db.select("tenants", user.access_token, {"id": f"eq.{tenant_id}", "select": "id,approval_status"}, single=True)
+        if not t_row or t_row.get("approval_status") != "approved":
+            return redirect_with_flash(
+                f"/owner/tenants/{tenant_id}",
+                "error",
+                "Room vacate option is only available after the tenant profile is approved.",
+                "कमरा खाली करने का विकल्प प्रोफ़ाइल मंज़ूर होने के बाद ही उपलब्ध होता है।",
+                user,
+            )
         await db.rpc(
             "set_vacate_notice",
             user.access_token,
@@ -2522,6 +2531,14 @@ async def tenant_request_vacate(
     tenant, _, _ = await _load_tenant_and_owner(user)
     if not tenant:
         return RedirectResponse(url="/tenant", status_code=303)
+    if tenant.get("approval_status") != "approved":
+        return redirect_with_flash(
+            "/tenant",
+            "error",
+            "Room vacate option is only available after your profile is approved.",
+            "कमरा खाली करने का विकल्प आपकी प्रोफ़ाइल मंज़ूर होने के बाद ही उपलब्ध होगा।",
+            user,
+        )
     try:
         await db.rpc(
             "set_vacate_notice",

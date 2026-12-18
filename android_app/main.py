@@ -1,5 +1,6 @@
 """KirayaSetu (किरायासेतु) — Native Android App built with Flet."""
 
+import time
 import flet as ft
 
 from admin_views import render_admin_screen
@@ -11,7 +12,7 @@ from auth_views import (
 from owner_views import render_owner_screen
 from supabase_api import SupabaseApi
 from tenant_views import render_tenant_screen
-from ui_helpers import AppState, clear_session
+from ui_helpers import AppState, clear_session, show_snack
 
 
 async def main(page: ft.Page) -> None:
@@ -104,6 +105,56 @@ async def main(page: ft.Page) -> None:
 
     async def go_register_owner() -> None:
         await set_auth_mode("register_owner")
+
+    back_ts = {"t": 0.0}
+
+    async def handle_system_back(e: ft.ControlEvent) -> None:
+        view = e.control
+        if not state.access_token:
+            if auth_route["mode"] != "login":
+                auth_route["mode"] = "login"
+                await view.confirm_pop(False)
+                await render()
+                return
+        else:
+            if state.role == "owner":
+                if state.extra.get("owner_subview"):
+                    state.extra.pop("owner_subview", None)
+                    await view.confirm_pop(False)
+                    await render()
+                    return
+                if state.owner_tab != 0:
+                    state.owner_tab = 0
+                    await view.confirm_pop(False)
+                    await render()
+                    return
+            elif state.role == "tenant":
+                if state.tenant_tab != 0:
+                    state.tenant_tab = 0
+                    await view.confirm_pop(False)
+                    await render()
+                    return
+            elif state.role == "admin":
+                if state.admin_tab != 0:
+                    state.admin_tab = 0
+                    await view.confirm_pop(False)
+                    await render()
+                    return
+
+        now = time.monotonic()
+        if now - back_ts["t"] <= 2.5:
+            await view.confirm_pop(True)
+            return
+        back_ts["t"] = now
+        await view.confirm_pop(False)
+        show_snack(
+            state,
+            "बाहर निकलने के लिए फिर से बैक दबाएँ।" if state.lang == "hi" else "Press Back again to exit.",
+        )
+
+    if page.views:
+        page.views[0].can_pop = False
+        page.views[0].on_confirm_pop = handle_system_back
 
     state.render_fn = render
     await render()

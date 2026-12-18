@@ -117,7 +117,8 @@
   </div>
 </div>
 
-<!-- Room Vacate Notice / Request -->
+<!-- Room Vacate Notice / Request (only after profile approval) -->
+{% if tenant.approval_status == 'approved' %}
 <div class="card">
   <h3 class="card-title">{{ t('vacate_title') }}</h3>
   {% if tenant.vacate_date %}
@@ -153,6 +154,7 @@
     </form>
   {% endif %}
 </div>
+{% endif %}
 
 {% if tenant.approval_status != 'approved' %}
 <div class="card" style="border-color:#f4b8b5;background:#fff8f8;">

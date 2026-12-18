@@ -93,7 +93,11 @@
   <div class="muted" style="font-weight:700;margin-bottom:6px;">{{ t('rent_history') }}</div>
   {% for rh in rent_history %}
   <div style="font-size:14px;padding:4px 0;">
-    ₹{{ format_inr(rh.old_rent) }} &rarr; <strong>₹{{ format_inr(rh.new_rent) }}</strong>
+    {% if rh.old_rent == 0 %}
+      {{ 'तय किराया:' if lang == 'hi' else 'Initial Rent:' }} <strong>₹{{ format_inr(rh.new_rent) }}</strong>
+    {% else %}
+      ₹{{ format_inr(rh.old_rent) }} &rarr; <strong>₹{{ format_inr(rh.new_rent) }}</strong>
+    {% endif %}
     ({{ rh.effective_from }})
     {% if rh.reason %} — {{ rh.reason }}{% endif %}
   </div>
@@ -298,7 +302,8 @@
 </div>
 {% endif %}
 
-<!-- Room Vacate & Old Tenants Workflow -->
+<!-- Room Vacate & Old Tenants Workflow (only after profile approval or already vacated) -->
+{% if tenant.lifecycle_status == 'vacated' or tenant.approval_status == 'approved' %}
 <div class="card">
   <h3 class="card-title">{{ t('vacate_title') }}</h3>
   {% if tenant.lifecycle_status == 'vacated' %}
@@ -349,6 +354,7 @@
     </form>
   {% endif %}
 </div>
+{% endif %}
 
 <!-- Delete Tenant (With Warning) -->
 <div class="card" style="border-color:#f4b8b5;">

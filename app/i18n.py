@@ -155,8 +155,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "effective_from": {"en": "Effective From", "hi": "लागू होने की तारीख"},
     "rent_reason": {"en": "Reason / Note (Optional)", "hi": "कारण / नोट (वैकल्पिक)"},
     "rent_increase_notice": {
-        "en": "Increasing rent will automatically send a notification to the tenant.",
-        "hi": "किराया बढ़ाने पर किरायेदार को अपने-आप सूचना मिल जाएगी।",
+        "en": "Setting or updating rent automatically logs history and notifies the tenant (initial rent, increase, or decrease).",
+        "hi": "किराया तय करने या बदलने (बढ़ने / कम होने) पर किरायेदार को अपने-आप सूचना मिल जाएगी।",
     },
     "rent_history": {"en": "Rent Change History", "hi": "किराया बदलाव का इतिहास"},
     "mark_read": {"en": "Got It (Mark Read)", "hi": "पढ़ लिया"},
