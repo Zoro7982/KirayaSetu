@@ -358,12 +358,12 @@ async function recordLoginFailure(
   const requiresAdmin = stage >= 5;
   const lockedUntil = lockSeconds > 0 ? new Date(Date.now() + lockSeconds * 1000).toISOString() : null;
 
-  await admin.from("auth_lockouts").upsert(
+  const { error: upsertErr } = await admin.from("auth_lockouts").upsert(
     {
       identifier: lockKey,
       user_id: target?.userId ?? null,
-      role: target?.role ?? null,
-      display_name: target?.displayName ?? rawIdentifier.trim(),
+      role: target?.role || "unknown",
+      display_name: target?.displayName || rawIdentifier.trim() || "Unknown",
       email: target?.email || (rawIdentifier.includes("@") ? normalizeEmail(rawIdentifier) : null),
       phone: target?.phone || (!rawIdentifier.includes("@") ? normalizePhone(rawIdentifier) : null),
       consecutive_failures: nextFailures,
@@ -374,6 +374,9 @@ async function recordLoginFailure(
     },
     { onConflict: "identifier" }
   );
+  if (upsertErr) {
+    console.error("auth_lockouts upsert error:", upsertErr.message);
+  }
 
   if (requiresAdmin) {
     return json(
