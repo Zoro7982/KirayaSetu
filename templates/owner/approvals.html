@@ -4,13 +4,13 @@
 <div class="card">
   <h2 class="card-title">{{ t('nav_approvals') }}</h2>
   <p class="muted">
-    {{ 'नए किरायेदारों की प्रोफ़ाइल, साथ रहने वाले लोगों में बदलाव और नकद (Cash) भुगतान यहाँ से मंज़ूर या अस्वीकार करें।' if lang == 'hi' else 'Review and approve tenant profiles, co-resident add/edit/removal requests, and Cash payment submissions.' }}
+    {{ 'नए किरायेदारों की प्रोफ़ाइल, साथ रहने वाले लोगों में बदलाव और किरायेदार द्वारा दर्ज सभी भुगतान (नकद, यूपीआई, बैंक) यहाँ से मंज़ूर या अस्वीकार करें।' if lang == 'hi' else 'Review and approve tenant profiles, co-resident add/edit/removal requests, and all tenant payment submissions (Cash, UPI, Bank Transfer).' }}
   </p>
 </div>
 
-<h3 style="margin:8px 0;">{{ 'नकद (Cash) भुगतान मंज़ूरी' if lang == 'hi' else 'Pending Cash Payments' }} ({{ pending_cash_payments|length }})</h3>
+<h3 style="margin:8px 0;">{{ 'लंबित भुगतान मंज़ूरी' if lang == 'hi' else 'Pending Payment Approvals' }} ({{ pending_cash_payments|length }})</h3>
 {% if not pending_cash_payments %}
-<div class="card muted">{{ 'कोई नकद भुगतान मंज़ूरी बाकी नहीं है।' if lang == 'hi' else 'No pending cash payments.' }}</div>
+<div class="card muted">{{ 'कोई भुगतान मंज़ूरी बाकी नहीं है।' if lang == 'hi' else 'No pending payment approvals.' }}</div>
 {% else %}
   {% for cp in pending_cash_payments %}
   <div class="tenant-item">
@@ -18,8 +18,12 @@
       <div>
         <strong>{{ cp.tenant_name }}</strong> {{ cp.tenant_room }} &bull; {{ cp.billing_month }}
         &mdash; <strong style="color:#0f62fe;">₹{{ format_inr(cp.amount_paid) }}</strong>
-        <span class="badge badge-pending">{{ t('method_cash') }} — {{ t('status_pending') }}</span>
-        <div class="muted">{{ t('payment_date') }}: {{ cp.payment_date }}</div>
+        <span class="badge badge-pending">{{ payment_method_label(cp.payment_method) }} — {{ t('status_pending') }}</span>
+        <div class="muted">
+          {{ t('payment_date') }}: {{ cp.payment_date }}
+          {% if cp.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ cp.transaction_id }}</strong>{% endif %}
+          {% if cp.screenshot_path %} &bull; <a href="/docs/{{ cp.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
+        </div>
       </div>
       <a href="/owner/tenants/{{ cp.tenant_id }}#log-payment" class="btn btn-outline btn-sm">{{ 'खोलें' if lang == 'hi' else 'Open' }}</a>
     </div>

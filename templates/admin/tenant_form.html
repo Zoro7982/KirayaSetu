@@ -128,8 +128,12 @@
         </select>
       </div>
       <div class="form-group">
-        <label for="pin">{{ t('set_login_pin_optional') }}</label>
-        <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="{{ 'छोड़ें यदि नहीं बदलना' if tenant and lang == 'hi' else ('Leave blank to keep unchanged' if tenant else 'Optional 4 digits') }}">
+        <label for="email">{{ t('email_label') }}</label>
+        <input id="email" name="email" type="email" value="{{ tenant.email or '' if tenant else '' }}" placeholder="Optional tenant@example.com">
+      </div>
+      <div class="form-group">
+        <label for="password">{{ t('new_password_optional') }}</label>
+        <input id="password" name="password" type="password" minlength="8" placeholder="{{ 'छोड़ें यदि नहीं बदलना' if tenant and lang == 'hi' else ('Leave blank to keep unchanged' if tenant else 'Optional min 8 chars') }}">
       </div>
     </div>
 

@@ -65,7 +65,7 @@
       <span class="badge badge-{{ month_status }}">{{ t(month_status) }}</span>
       {% if pending_cash_month > 0 %}
         <div style="margin-top:4px;">
-          <span class="badge badge-pending">{{ 'नकद मंज़ूरी बाकी:' if lang == 'hi' else 'Pending Cash Approval:' }} ₹{{ format_inr(pending_cash_month) }}</span>
+          <span class="badge badge-pending">{{ 'मंज़ूरी बाकी:' if lang == 'hi' else 'Pending Owner Approval:' }} ₹{{ format_inr(pending_cash_month) }}</span>
         </div>
       {% endif %}
     </div>

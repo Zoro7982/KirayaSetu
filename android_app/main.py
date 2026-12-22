@@ -2,6 +2,7 @@
 
 import time
 import flet as ft
+from flet_secure_storage import SecureStorage
 
 from admin_views import render_admin_screen
 from auth_views import (
@@ -26,7 +27,8 @@ async def main(page: ft.Page) -> None:
     file_picker = ft.FilePicker()
     url_launcher = ft.UrlLauncher()
     prefs = ft.SharedPreferences()
-    page.services.extend([file_picker, url_launcher, prefs])
+    secure_storage = SecureStorage()
+    page.services.extend([file_picker, url_launcher, prefs, secure_storage])
 
     api = SupabaseApi()
     state = AppState(
@@ -35,13 +37,19 @@ async def main(page: ft.Page) -> None:
         file_picker=file_picker,
         url_launcher=url_launcher,
         prefs=prefs,
+        secure_storage=secure_storage,
     )
 
     saved_lang = await prefs.get("ks_lang")
     if saved_lang in ("en", "hi"):
         state.lang = saved_lang
 
-    saved_refresh = await prefs.get("ks_refresh_token")
+    saved_refresh = await secure_storage.get("ks_refresh_token")
+    if not saved_refresh:
+        legacy_refresh = await prefs.get("ks_refresh_token")
+        if legacy_refresh:
+            saved_refresh = legacy_refresh
+            await prefs.remove("ks_refresh_token")
     saved_role = await prefs.get("ks_role")
     saved_email = await prefs.get("ks_email")
     saved_ev = await prefs.get("ks_email_verified")
@@ -63,7 +71,7 @@ async def main(page: ft.Page) -> None:
                     await prefs.set("ks_email_verified", "1" if state.email_verified else "0")
                 except Exception:
                     pass
-                await prefs.set("ks_refresh_token", state.refresh_token)
+                await secure_storage.set("ks_refresh_token", state.refresh_token)
             else:
                 await clear_session(state)
         except Exception:

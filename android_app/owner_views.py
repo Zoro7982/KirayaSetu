@@ -179,7 +179,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
     name_f = text_field("Tenant Full Name *")
     room_f = text_field(t("room_number", lang))
     phone_f = int_field("Tenant Mobile (Optional, 10 digits)", max_length=10)
-    pin_f = int_field("4-digit Login PIN (Optional)", max_length=4, password=True)
+    login_email_f = text_field("Login Email (Optional)", keyboard_type=ft.KeyboardType.EMAIL)
+    login_pwd_f = text_field("Login Password (Optional, min 8 chars)", password=True)
     home_f = text_field(t("hometown", lang) + " *")
     last_f = text_field(t("last_location", lang) + " *")
     aadhaar_f = int_field(t("aadhaar", lang) + " *", max_length=12)
@@ -259,7 +260,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
         rules = [
             FieldRule("at_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter tenant full name.", "किरायेदार का नाम लिखें।"),
             FieldRule("at_phone", phone_f, lambda: not (phone_f.value or "").strip() or len(normalize_phone(phone_f.value or "")) == 10, "If provided, mobile must be 10 digits.", "मोबाइल 10 अंकों का होना चाहिए।"),
-            FieldRule("at_pin", pin_f, lambda: not (pin_f.value or "").strip() or (len((pin_f.value or "").strip()) == 4 and len(normalize_phone(phone_f.value or "")) == 10), "4-digit PIN also requires 10-digit mobile.", "4 अंकों के पिन के लिए 10 अंकों का मोबाइल भी लिखें।"),
+            FieldRule("at_lemail", login_email_f, lambda: not (login_email_f.value or "").strip() or "@" in (login_email_f.value or ""), "Enter a valid login Email ID.", "सही लॉग इन ईमेल डालें।"),
+            FieldRule("at_lpwd", login_pwd_f, lambda: not (login_email_f.value or "").strip() and not (login_pwd_f.value or "") or (bool((login_email_f.value or "").strip()) and len(login_pwd_f.value or "") >= 8), "Login password must be at least 8 characters with Email ID.", "लॉग इन के लिए ईमेल और कम से कम 8 अक्षर का पासवर्ड डालें।"),
             FieldRule("at_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter hometown.", "गृहनगर लिखें।"),
             FieldRule("at_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter previous address.", "पिछला पता लिखें।"),
             FieldRule("at_aadhaar", aadhaar_f, lambda: len("".join(c for c in (aadhaar_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar number.", "12 अंकों का आधार नंबर डालें।"),
@@ -282,7 +284,7 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
 
     v = FormValidator(state, body, save_btn, GREEN, get_rules)
     v_ref["v"] = v
-    v.bind(name_f, phone_f, pin_f, home_f, last_f, aadhaar_f, em_name_f, em_phone_f, rent_f, due_f, count_f)
+    v.bind(name_f, phone_f, login_email_f, login_pwd_f, home_f, last_f, aadhaar_f, em_name_f, em_phone_f, rent_f, due_f, count_f)
     v.refresh(update_page=False)
 
     async def save_tenant(e: ft.ControlEvent) -> None:
@@ -291,7 +293,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
         aad = "".join(c for c in (aadhaar_f.value or "") if c.isdigit())
         em_p = normalize_phone(em_phone_f.value or "")
         t_phone = normalize_phone(phone_f.value or "") if (phone_f.value or "").strip() else None
-        t_pin = (pin_f.value or "").strip()
+        t_email = (login_email_f.value or "").strip().lower()
+        t_pwd = login_pwd_f.value or ""
         try:
             rent_val = parse_whole_number(rent_f.value or "0", "Monthly rent", minimum=0)
             due_val = parse_whole_number(due_f.value or "1", "Due day", minimum=1, maximum=28)
@@ -351,8 +354,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
                         "reviewed_by": owner["id"],
                     },
                 )
-            if t_phone and t_pin:
-                await state.api.invoke("auth-pin", {"action": "owner_provision_tenant_login", "tenant_id": tid, "phone": t_phone, "pin": t_pin}, state.access_token)
+            if t_email and t_pwd:
+                await state.api.invoke("auth-pin", {"action": "owner_provision_tenant_email_login", "tenant_id": tid, "email": t_email, "password": t_pwd}, state.access_token)
             show_snack(state, "Tenant saved!")
             state.extra.pop("owner_subview", None)
             await render_owner_screen(state)
@@ -372,7 +375,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             name_f,
             room_f,
             phone_f,
-            pin_f,
+            login_email_f,
+            login_pwd_f,
             home_f,
             last_f,
             aadhaar_f,
@@ -456,37 +460,37 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         rent_btn.on_click = update_rent
         controls.append(card([ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_reason, rent_btn]))
 
-        # Provision PIN
-        p_phone = int_field("Tenant Mobile (10 digits) *", value=str(tenant.get("phone") or ""), max_length=10)
-        p_pin = int_field("New 4-digit PIN *", max_length=4, password=True)
-        pin_btn = ft.FilledButton(content="Save 4-digit PIN", bgcolor=NAVY, color="#FFFFFF")
-        pin_v = FormValidator(
+        # Provision Optional Email + Password Login
+        p_email = text_field("Tenant Login Email *", value=str(tenant.get("email") or ""), keyboard_type=ft.KeyboardType.EMAIL)
+        p_pwd = text_field("Password (min 8 chars) *", password=True)
+        login_btn = ft.FilledButton(content="Save Email Login", bgcolor=NAVY, color="#FFFFFF")
+        login_v = FormValidator(
             state,
             body,
-            pin_btn,
+            login_btn,
             NAVY,
             lambda: [
-                FieldRule("td_pphone", p_phone, lambda: len(normalize_phone(p_phone.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल डालें।"),
-                FieldRule("td_ppin", p_pin, lambda: len((p_pin.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"),
+                FieldRule("td_pemail", p_email, lambda: "@" in (p_email.value or "") and "." in (p_email.value or "").split("@")[-1], "Enter valid Email ID.", "सही ईमेल डालें।"),
+                FieldRule("td_ppwd", p_pwd, lambda: len(p_pwd.value or "") >= 8, "Password must be at least 8 chars.", "पासवर्ड कम से कम 8 अक्षर का हो।"),
             ],
         )
-        pin_v.bind(p_phone, p_pin)
-        pin_v.refresh(update_page=False)
+        login_v.bind(p_email, p_pwd)
+        login_v.refresh(update_page=False)
 
-        async def set_pin(e: ft.ControlEvent) -> None:
-            if not await pin_v.validate_and_scroll():
+        async def set_login(e: ft.ControlEvent) -> None:
+            if not await login_v.validate_and_scroll():
                 return
-            ph = normalize_phone(p_phone.value or "")
-            pin = (p_pin.value or "").strip()
+            em = (p_email.value or "").strip().lower()
+            pw = p_pwd.value or ""
             try:
-                await state.api.invoke("auth-pin", {"action": "owner_provision_tenant_login", "tenant_id": tenant_id, "phone": ph, "pin": pin}, state.access_token)
-                show_snack(state, "4-digit login PIN set!")
+                await state.api.invoke("auth-pin", {"action": "owner_provision_tenant_email_login", "tenant_id": tenant_id, "email": em, "password": pw}, state.access_token)
+                show_snack(state, "Tenant Email login updated!")
                 await _render_tenant_detail(state, owner, tenant_id)
             except Exception as exc:
                 show_api_error(state, exc)
 
-        pin_btn.on_click = set_pin
-        controls.append(card([ft.Text("Tenant Login PIN", weight=ft.FontWeight.BOLD), p_phone, p_pin, pin_btn]))
+        login_btn.on_click = set_login
+        controls.append(card([ft.Text("Tenant Email Login (Optional)", weight=ft.FontWeight.BOLD), p_email, p_pwd, login_btn]))
 
         # Log payment
         pm_m = text_field(t("billing_month", lang) + " *", value=current_billing_month())
@@ -870,7 +874,16 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                         if row["id"] == pid:
                             row["approval_status"] = "approved" if dec == "approve" else "rejected"
                 _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
-            controls.append(card([ft.Text(f"Cash Payment: ₹{format_inr(p['amount_paid'])} by {tname} ({p['billing_month']})", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject"))])]))
+            p_btns: List[ft.Control] = [
+                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")),
+                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject")),
+            ]
+            if p.get("screenshot_path"):
+                p_btns.append(ft.OutlinedButton(content="Receipt", on_click=lambda _e, path=p["screenshot_path"]: state.page.run_task(open_doc_url, state, path)))
+            p_sub = f"{payment_method_label(p.get('payment_method', 'cash'), lang)} • {p['billing_month']}"
+            if p.get("transaction_id"):
+                p_sub += f" • Txn: {p['transaction_id']}"
+            controls.append(card([ft.Text(f"Pending Payment: ₹{format_inr(p['amount_paid'])} by {tname}", weight=ft.FontWeight.BOLD), ft.Text(p_sub, size=12, color=MUTED), wrap_row(p_btns)]))
 
         if not controls:
             controls.append(card([ft.Text("No pending approvals.", color=MUTED)]))

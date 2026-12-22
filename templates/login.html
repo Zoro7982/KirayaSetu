@@ -5,7 +5,7 @@
   <div class="card">
     <h2 class="card-title">{{ t('login_title') }}</h2>
     <p class="muted">
-      {{ 'मकान मालिक और किरायेदार दोनों Google या ईमेल/मोबाइल व पासवर्ड से लॉग इन करें।' if lang == 'hi' else 'Property Owners and Tenants login here using Google, Email, or Mobile.' }}
+      {{ 'मकान मालिक और किरायेदार दोनों Google या ईमेल और पासवर्ड से लॉग इन करें।' if lang == 'hi' else 'Property Owners and Tenants login here using Google or Email & Password.' }}
     </p>
 
     {% if lockout and (lockout.remaining_seconds > 0 or lockout.requires_admin_unlock) %}
@@ -39,27 +39,25 @@
     <form method="post" action="/login">
       <div class="form-group">
         <label for="login_identifier">{{ t('email_or_mobile') }} *</label>
-        <input id="login_identifier" name="identifier" type="text" autocomplete="username" required placeholder="{{ 'name@email.com या 9876543210' if lang == 'hi' else 'name@email.com or 9876543210' }}">
+        <input id="login_identifier" name="identifier" type="email" autocomplete="username" required placeholder="name@example.com">
       </div>
       <div class="form-group">
         <label for="login_credential">{{ t('password_or_pin') }} *</label>
-        <input id="login_credential" name="credential" type="password" autocomplete="current-password" required placeholder="••••••">
+        <input id="login_credential" name="credential" type="password" autocomplete="current-password" required placeholder="••••••••">
       </div>
       <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">{{ t('login_btn') }}</button>
     </form>
+    <div style="margin-top:8px;text-align:right;">
+      <a href="/forgot-password" style="font-size:13px;color:#0f62fe;">{{ t('forgot_password_link') }}</a>
+    </div>
     <hr class="divider">
     <p class="help-text">
       {{ 'अगर आप खुद फॉर्म नहीं भर पा रहे हैं, तो मकान मालिक आपका पूरा विवरण भर देंगे।' if lang == 'hi' else 'Need assistance? The Property Owner can fill out your details for you.' }}
     </p>
   </div>
 
-  <div id="register-card" class="card"{% if request.query_params.get('register') == '1' %} style="border:2px solid #0f62fe;box-shadow:0 0 0 3px rgba(15,98,254,0.12);"{% endif %}>
+  <div id="register-card" class="card">
     <h2 class="card-title">{{ t('new_tenant_register') }}</h2>
-    {% if request.query_params.get('register') == '1' %}
-    <div class="alert alert-warn" style="font-size:14px;">
-      {{ 'कोई उपयोगकर्ता नहीं मिला — नीचे से नया खाता बनाएँ, या यदि आप मकान मालिक हैं तो नीचे दिए लिंक से रजिस्टर करें।' if lang == 'hi' else 'No user found for that login. Register as a Tenant below, or use the Owner link below if you are a Property Owner.' }}
-    </div>
-    {% endif %}
     {% if not owners %}
       <div class="alert alert-warn" style="font-size:14px;">
         {{ 'अभी कोई मंज़ूर मकान मालिक उपलब्ध नहीं है। मालिक के रजिस्टर व एडमिन मंज़ूरी के बाद आप रजिस्टर कर सकते हैं।' if lang == 'hi' else 'No approved Property Owner is registered yet. Once an Owner registers and is approved by Admin, you can register here.' }}
@@ -87,7 +85,7 @@
       </div>
       <div class="form-group">
         <label for="reg_password">{{ t('password_label') }} *</label>
-        <input id="reg_password" name="password" type="password" minlength="6" autocomplete="new-password" required placeholder="{{ 'कम से कम 6 अक्षर' if lang == 'hi' else 'At least 6 characters' }}">
+        <input id="reg_password" name="password" type="password" minlength="8" autocomplete="new-password" required placeholder="{{ 'कम से कम 8 अक्षर' if lang == 'hi' else 'At least 8 characters' }}">
       </div>
       {% if owners|length > 1 %}
       <div class="form-group">

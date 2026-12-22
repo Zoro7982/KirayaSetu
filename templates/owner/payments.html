@@ -84,7 +84,7 @@
         {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }} &bull;
         {{ 'मंज़ूर प्राप्त:' if lang == 'hi' else 'Approved Paid:' }} <strong>₹{{ format_inr(item.paid) }}</strong>
         {% if item.pending_cash > 0 %}
-          &bull; <span class="badge badge-pending">{{ 'नकद मंज़ूरी बाकी:' if lang == 'hi' else 'Cash Pending:' }} ₹{{ format_inr(item.pending_cash) }}</span>
+          &bull; <span class="badge badge-pending">{{ 'मंज़ूरी बाकी:' if lang == 'hi' else 'Pending Approval:' }} ₹{{ format_inr(item.pending_cash) }}</span>
         {% endif %}
       </div>
     </div>

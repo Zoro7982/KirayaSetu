@@ -161,18 +161,20 @@
 </div>
 
 <div class="card">
-  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित नकद भुगतान' if lang == 'hi' else 'Pending Cash Payments' }} ({{ pending_cash_payments|length }})</h2>
+  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित भुगतान' if lang == 'hi' else 'Pending Payment Approvals' }} ({{ pending_cash_payments|length }})</h2>
   {% if not pending_cash_payments %}
-    <p class="muted" style="margin:0;">{{ 'कोई नकद भुगतान मंज़ूरी के लिए लंबित नहीं है।' if lang == 'hi' else 'No cash payments waiting for approval.' }}</p>
+    <p class="muted" style="margin:0;">{{ 'कोई भुगतान मंज़ूरी के लिए लंबित नहीं है।' if lang == 'hi' else 'No payments waiting for approval.' }}</p>
   {% endif %}
   {% for cp in pending_cash_payments %}
   <div class="tenant-item" data-optimistic-id="pend-pay-{{ cp.id }}">
     <div class="row-between">
       <div>
         <strong>{{ cp.tenant_name }}</strong> &bull; {{ cp.billing_month }} &mdash; <strong>₹{{ format_inr(cp.amount_paid) }}</strong>
-        <span class="badge badge-pending">{{ t('status_pending') }}</span>
+        <span class="badge badge-pending">{{ payment_method_label(cp.payment_method) }} — {{ t('status_pending') }}</span>
         <div class="muted">
           {{ t('owner_name_label') }}: {{ cp.owner_name }} ({{ cp.owner_code }}) &bull; {{ cp.payment_date }}
+          {% if cp.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ cp.transaction_id }}</strong>{% endif %}
+          {% if cp.screenshot_path %} &bull; <a href="/docs/{{ cp.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
         </div>
       </div>
       <form method="post" action="/admin/payments/{{ cp.id }}/review" data-optimistic-remove="pend-pay-{{ cp.id }}" class="inline-actions">

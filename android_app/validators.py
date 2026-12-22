@@ -1,7 +1,10 @@
 """Validation and formatting helpers for KirayaSetu Android app."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from typing import Any, Dict, Tuple
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB
 
@@ -25,24 +28,96 @@ def parse_whole_number(raw: str, label: str, minimum: int = 0, maximum: int = 10
     return num
 
 
+def strip_jpeg_metadata(data: bytes) -> bytes:
+    """Strip EXIF, GPS, XMP, IPTC, ICC (APP1..APP15) and COM segments from a JPEG stream."""
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return data
+    out = bytearray(b"\xff\xd8")
+    i = 2
+    n = len(data)
+    while i < n:
+        if data[i] != 0xFF:
+            # Corrupt marker alignment; return original if scan hasn't started
+            return data
+        while i < n and data[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = data[i]
+        i += 1
+        # Standalone markers (SOI/EOI/TEM/RST0..RST7)
+        if marker in (0x00, 0x01) or (0xD0 <= marker <= 0xD9):
+            out.extend((0xFF, marker))
+            if marker == 0xD9:
+                break
+            continue
+        # Start of Scan (SOS) copies compressed image payload cleanly through EOI
+        if marker == 0xDA:
+            out.extend((0xFF, marker))
+            out.extend(data[i:])
+            return bytes(out)
+        if i + 2 > n:
+            break
+        seg_len = int.from_bytes(data[i : i + 2], "big")
+        if seg_len < 2 or i + seg_len > n:
+            return data
+        # Strip APP1..APP15 (0xE1..0xEF, including EXIF/GPS/XMP) and COM (0xFE)
+        if (0xE1 <= marker <= 0xEF) or marker == 0xFE:
+            i += seg_len
+            continue
+        out.extend((0xFF, marker))
+        out.extend(data[i : i + seg_len])
+        i += seg_len
+    return bytes(out)
+
+
+def sanitize_jpeg_bytes(data: bytes) -> bytes:
+    """Re-encode via Pillow (with EXIF orientation applied & metadata dropped) when available, else strip APP1..APP15/COM."""
+    try:
+        from PIL import Image, ImageOps  # type: ignore
+
+        with Image.open(BytesIO(data)) as img:
+            if (img.format or "").upper() != "JPEG":
+                raise ValueError("Only JPG/JPEG and PDF files up to 2 MB are supported.")
+            img = ImageOps.exif_transpose(img)
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            if max(img.size) > 1400:
+                img.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+            img.info.clear()
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=80, optimize=True)
+            compressed = strip_jpeg_metadata(buf.getvalue())
+            if len(compressed) > MAX_UPLOAD_BYTES:
+                buf = BytesIO()
+                img.save(buf, format="JPEG", quality=60, optimize=True)
+                compressed = strip_jpeg_metadata(buf.getvalue())
+            return compressed
+    except ImportError:
+        return strip_jpeg_metadata(data)
+
+
 def validate_doc_bytes(data: bytes, filename: str) -> Tuple[bytes, str, str]:
-    """Ensure uploaded file is JPG/JPEG or PDF and <= 2 MB."""
+    """Ensure uploaded file is JPG/JPEG or PDF <= 2 MB and strip JPEG metadata."""
     if not data:
         raise ValueError("Selected file is empty.")
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError("File exceeds 2 MB limit. Choose a JPG or PDF under 2 MB.")
-    name_low = (filename or "").lower()
+    name_low = (filename or "").lower().strip()
     is_pdf = data[:4] == b"%PDF" or name_low.endswith(".pdf")
     is_jpg = data[:3] == b"\xff\xd8\xff" or name_low.endswith(".jpg") or name_low.endswith(".jpeg")
     if is_pdf and data[:4] == b"%PDF":
         return data, "application/pdf", "pdf"
     if is_jpg and data[:3] == b"\xff\xd8\xff":
-        return data, "image/jpeg", "jpg"
+        clean_jpg = sanitize_jpeg_bytes(data)
+        if len(clean_jpg) > MAX_UPLOAD_BYTES:
+            raise ValueError("File exceeds 2 MB limit. Choose a JPG or PDF under 2 MB.")
+        return clean_jpg, "image/jpeg", "jpg"
     raise ValueError("Only JPG/JPEG and PDF files up to 2 MB are supported.")
 
 
 def current_billing_month() -> str:
-    return date.today().strftime("%Y-%m")
+    return datetime.now(IST).strftime("%Y-%m")
 
 
 def payment_seconds_remaining(payment: Dict[str, Any]) -> int:

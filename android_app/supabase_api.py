@@ -10,6 +10,90 @@ import weakref
 import httpx
 
 
+_DB_ERROR_MAP = [
+    (
+        "uq_payments_owner_txn",
+        "This Transaction ID has already been recorded for this property owner.",
+        "यह ट्रांज़ैक्शन आईडी इस मकान मालिक के पास पहले से दर्ज है।",
+    ),
+    (
+        "PAYMENT_BAD_MONTH",
+        "Billing month must be valid (YYYY-MM) within the last 24 and next 2 months.",
+        "बिलिंग महीना सही (YYYY-MM) और पिछले 24 से अगले 2 महीनों के भीतर होना चाहिए।",
+    ),
+    (
+        "PAYMENT_PROOF_MISSING",
+        "Valid payment screenshot upload (JPG or PDF) is required for non-cash payments.",
+        "गैर-नकद भुगतान के लिए अपलोड किया गया पेमेंट स्क्रीनशॉट (JPG या PDF) अनिवार्य है।",
+    ),
+    (
+        "PAYMENT_EDIT_WINDOW_EXPIRED",
+        "The 18-minute edit window has ended. Only the Owner can update this payment.",
+        "18 मिनट की सुधार अवधि समाप्त हो चुकी है। अब केवल मकान मालिक ही बदल सकते हैं।",
+    ),
+    (
+        "PAYMENT_FORBIDDEN_REVIEW_FIELDS",
+        "Only the Owner can approve or reject payments.",
+        "भुगतान की मंज़ूरी केवल मकान मालिक ही कर सकते हैं।",
+    ),
+    (
+        "PAYMENT_ALREADY_REVIEWED",
+        "This payment has already been reviewed by the Owner and can no longer be edited.",
+        "यह भुगतान मकान मालिक द्वारा समीक्षित हो चुका है और अब इसमें बदलाव नहीं किया जा सकता।",
+    ),
+    (
+        "PAYMENT_TXN_ID_REQUIRED",
+        "Transaction ID is required for UPI, Bank, or Other payments.",
+        "UPI, बैंक या अन्य भुगतान के लिए ट्रांज़ैक्शन आईडी अनिवार्य है।",
+    ),
+    (
+        "PAYMENT_SCREENSHOT_REQUIRED",
+        "Payment screenshot upload (JPG or PDF) is required for UPI, Bank, or Other payments.",
+        "UPI, बैंक या अन्य भुगतान के लिए पेमेंट स्क्रीनशॉट (JPG या PDF) अपलोड करना अनिवार्य है।",
+    ),
+    (
+        "PAYMENT_IMMUTABLE_METADATA",
+        "Cannot alter payment ownership or edit-window timestamps.",
+        "भुगतान के स्वामित्व या समय सीमा विवरण में बदलाव नहीं किया जा सकता।",
+    ),
+    (
+        "PAYMENT_NOT_CREATOR",
+        "You can only edit payments that you logged within the 18-minute window.",
+        "आप केवल 18 मिनट के भीतर अपने दर्ज किए गए भुगतान में ही सुधार कर सकते हैं।",
+    ),
+    (
+        "TENANT_FORBIDDEN_FIELDS",
+        "Tenants cannot modify restricted account, rent, or approval fields.",
+        "किरायेदार किराया, मंज़ूरी या प्रतिबंधित खाता फ़ील्ड नहीं बदल सकते।",
+    ),
+    (
+        "MEMBER_LOCKED",
+        "Approved co-residents cannot be overwritten directly. Submit an edit or removal request.",
+        "मंज़ूर सह-निवासी की जानकारी सीधे बदली नहीं जा सकती। बदलाव या हटाने का अनुरोध भेजें।",
+    ),
+    (
+        "OWNER_NOT_APPROVED",
+        "Your owner account must be approved by Admin and active before managing tenants.",
+        "किरायेदार प्रबंधित करने से पहले मालिक खाता एडमिन द्वारा मंज़ूर व सक्रिय होना चाहिए।",
+    ),
+    (
+        "OWNER_FORBIDDEN_FIELDS",
+        "Only Admin can change owner approval, active, or verification status.",
+        "मालिक की मंज़ूरी, सक्रियता या सत्यापन स्थिति केवल एडमिन बदल सकते हैं।",
+    ),
+]
+
+
+def map_db_error_message(raw_en: str, raw_hi: str = "") -> tuple[str, str]:
+    text = raw_en or ""
+    for needle, en, hi in _DB_ERROR_MAP:
+        if needle in text:
+            return en, hi
+    if "row-level security" in text.lower() or "permission denied" in text.lower():
+        return "Permission denied for this operation.", "इस कार्य के लिए आपके पास अनुमति नहीं है।"
+    return raw_en, (raw_hi or raw_en)
+
+
 class ApiError(Exception):
     def __init__(self, en: str, hi: Optional[str] = None, status: int = 400, payload: Optional[Dict[str, Any]] = None):
         super().__init__(en)
@@ -85,7 +169,8 @@ class SupabaseApi:
         except Exception:
             en = res.text or f"HTTP {res.status_code}"
             hi = en
-        return ApiError(str(en), str(hi), res.status_code, data)
+        m_en, m_hi = map_db_error_message(str(en), str(hi))
+        return ApiError(m_en, m_hi, res.status_code, data)
 
     async def invoke(self, fn: str, payload: Dict[str, Any], token: Optional[str] = None) -> Dict[str, Any]:
         client = self._get_client()
@@ -148,7 +233,7 @@ class SupabaseApi:
         client = self._get_client()
         res = await client.post(
             f"{self.url}/storage/v1/object/tenant-docs/{path}",
-            headers=self._headers(token, {"Content-Type": content_type, "x-upsert": "true"}),
+            headers=self._headers(token, {"Content-Type": content_type}),
             content=data,
         )
         if res.status_code >= 400:
@@ -179,6 +264,15 @@ class SupabaseApi:
         if res.status_code >= 400:
             return None
         return res.json()
+
+    async def sign_out(self, token: str) -> None:
+        if not token:
+            return
+        try:
+            client = self._get_client()
+            await client.post(f"{self.url}/auth/v1/logout", headers=self._headers(token))
+        except Exception:
+            pass
 
     async def get_user(self, token: str) -> Dict[str, Any]:
         client = self._get_client()

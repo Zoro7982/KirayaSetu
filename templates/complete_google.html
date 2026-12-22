@@ -10,6 +10,12 @@
   </div>
 
   <form method="post" action="/auth/complete-google">
+    {% if onboard.admin_setup %}
+    <input type="hidden" name="role_choice" value="admin">
+    <div class="alert alert-warn" style="font-size:13px;">
+      {{ 'प्रथम सिस्टम एडमिन खाता Google से सेटअप हो रहा है।' if lang == 'hi' else 'Completing First-Time System Admin Setup with Google.' }}
+    </div>
+    {% else %}
     <div class="form-group">
       <label for="google_role_choice">{{ 'खाता प्रकार चुनें' if lang == 'hi' else 'I am registering as' }} *</label>
       <select id="google_role_choice" name="role_choice" required>
@@ -17,6 +23,7 @@
         <option value="owner">{{ 'मकान मालिक (Property Owner)' if lang == 'hi' else 'Property Owner' }}</option>
       </select>
     </div>
+    {% endif %}
 
     <div class="form-group">
       <label for="g_full_name">{{ t('full_name') }} *</label>
@@ -28,6 +35,7 @@
       <input id="g_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
     </div>
 
+    {% if not onboard.admin_setup %}
     <div id="google-tenant-fields">
       {% if owners %}
       <div class="form-group">
@@ -55,6 +63,7 @@
         <input id="g_prop_addr" name="property_address" type="text" placeholder="{{ 'पूरा पता' if lang == 'hi' else 'Full address' }}">
       </div>
     </div>
+    {% endif %}
 
     <button type="submit" class="btn btn-primary btn-block">{{ 'पंजीकरण पूरा करें' if lang == 'hi' else 'Complete Registration' }}</button>
   </form>

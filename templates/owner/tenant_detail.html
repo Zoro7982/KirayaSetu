@@ -295,24 +295,24 @@
   {% endfor %}
 </div>
 
-<!-- Optional Tenant Login PIN Setup / Reset -->
+<!-- Optional Tenant Email Login Setup / Reset -->
 {% if tenant.lifecycle_status == 'active' %}
 <div class="card">
-  <h3 class="card-title">{{ 'किरायेदार लॉग इन (मोबाइल + 4-अंक पिन)' if lang == 'hi' else 'Tenant Phone Login (Mobile + 4-Digit PIN)' }}</h3>
+  <h3 class="card-title">{{ 'किरायेदार लॉग इन (ईमेल + पासवर्ड)' if lang == 'hi' else 'Tenant Login (Optional Email + Password)' }}</h3>
   <p class="muted">
-    {{ 'यदि किरायेदार को पासवर्ड भूल जाए या उनके परिवार को फोन से देखना हो, तो यहाँ मोबाइल व 4-अंक पिन सेट या रीसेट करें।' if lang == 'hi' else 'Set or reset a 4-digit login PIN for this tenant (or their family helper).' }}
+    {{ 'यदि किरायेदार ऐप/वेब से खुद लॉग इन करना चाहें तो यहाँ ईमेल और कम से कम 8 अक्षरों का पासवर्ड सेट करें। बिना लॉग इन के भी आप सारा रिकॉर्ड संभाल सकते हैं।' if lang == 'hi' else 'Optional: set or reset an Email + Password (8+ characters) so this tenant can log in. Leave unset to manage records without tenant login.' }}
   </p>
   <form method="post" action="/owner/tenants/{{ tenant.id }}/provision-login" class="grid-3" style="align-items:end;">
     <div class="form-group" style="margin:0;">
-      <label>{{ t('mobile_number') }} *</label>
-      <input name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ tenant.phone or '' }}">
+      <label>{{ t('email_label') }} *</label>
+      <input name="email" type="email" required value="{{ tenant.email or '' }}" placeholder="tenant@example.com">
     </div>
     <div class="form-group" style="margin:0;">
-      <label>{{ t('pin_4_digit') }} *</label>
-      <input name="pin" type="tel" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="1234">
+      <label>{{ t('password_label') }} *</label>
+      <input name="password" type="password" minlength="8" required placeholder="••••••••">
     </div>
     <div>
-      <button type="submit" class="btn btn-outline btn-block">{{ 'पिन सेट / रीसेट करें' if lang == 'hi' else 'Set / Reset PIN' }}</button>
+      <button type="submit" class="btn btn-outline btn-block">{{ 'ईमेल लॉग इन सेट करें' if lang == 'hi' else 'Set / Reset Email Login' }}</button>
     </div>
   </form>
 </div>

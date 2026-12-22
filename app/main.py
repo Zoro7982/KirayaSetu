@@ -4,6 +4,7 @@ import asyncio
 import base64
 from datetime import date, datetime, timezone
 import hashlib
+import hmac
 import math
 from pathlib import Path
 import secrets
@@ -49,7 +50,95 @@ from app.image_utils import process_id_upload
 from app.supabase_client import SupabaseError, db
 
 PKCE_COOKIE = "ks_oauth_pkce"
+CB_CSRF_COOKIE = "ks_cb_csrf"
 GOOGLE_ONBOARD_COOKIE = "ks_google_onboard"
+RECOVERY_COOKIE = "ks_pw_recovery"
+
+_WEB_IP_WINDOW_SEC = 15 * 60
+_WEB_IP_THRESHOLDS: Tuple[Tuple[int, int], ...] = ((25, 900), (15, 300), (8, 60))
+_web_ip_failures: Dict[str, Dict[str, Any]] = {}
+
+
+def _web_client_ip(request: Request) -> str:
+    """Resolve immediate peer/platform IP without trusting client-spoofable leftmost X-Forwarded-For."""
+    for hdr in ("cf-connecting-ip", "x-vercel-forwarded-for", "fly-client-ip"):
+        val = (request.headers.get(hdr) or "").strip()
+        if val:
+            return val.split(",")[-1].strip()[:64]
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[-1].strip()[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return ""
+
+
+def _check_web_ip_limit(ip: str, scope: str = "") -> int:
+    """Return remaining lock seconds for (ip, scope) or 0."""
+    if not ip:
+        return 0
+    now = time.time()
+    key = f"{ip}|{scope}"
+    rec = _web_ip_failures.get(key)
+    if not rec:
+        return 0
+    if now - float(rec.get("window_start", 0)) > _WEB_IP_WINDOW_SEC:
+        _web_ip_failures.pop(key, None)
+        return 0
+    locked_until = float(rec.get("locked_until", 0))
+    if locked_until > now:
+        return max(1, int(locked_until - now))
+    return 0
+
+
+def _record_web_ip_failure(ip: str, scope: str = "") -> int:
+    if not ip:
+        return 0
+    now = time.time()
+    key = f"{ip}|{scope}"
+    rec = _web_ip_failures.get(key)
+    if not rec or now - float(rec.get("window_start", 0)) > _WEB_IP_WINDOW_SEC:
+        rec = {"count": 0, "window_start": now, "locked_until": 0.0}
+    rec["count"] = int(rec["count"]) + 1
+    lock_sec = 0
+    for limit, secs in _WEB_IP_THRESHOLDS:
+        if rec["count"] >= limit:
+            lock_sec = secs
+            break
+    if lock_sec > 0:
+        rec["locked_until"] = now + lock_sec
+    _web_ip_failures[key] = rec
+    return lock_sec
+
+
+def _clear_web_ip_failures(ip: str, scope: str = "") -> None:
+    if ip:
+        _web_ip_failures.pop(f"{ip}|{scope}", None)
+
+
+def safe_local_redirect(
+    raw: Any,
+    fallback: str = "/",
+    allowed_prefixes: Tuple[str, ...] = ("/",),
+) -> str:
+    """Allow only strict relative local URLs (rejects //host, scheme:host, backslashes, and control chars)."""
+    s = str(raw or "").strip()
+    if not s or "\\" in s or any(ord(ch) < 32 for ch in s):
+        return fallback
+    if not s.startswith("/") or s.startswith("//"):
+        return fallback
+    parts = urllib.parse.urlsplit(s)
+    if parts.scheme or parts.netloc:
+        return fallback
+    if not any(parts.path.startswith(pfx) for pfx in allowed_prefixes):
+        return fallback
+    return s
+
+
+def _exc_bilingual(exc: Exception) -> Tuple[str, str]:
+    if isinstance(exc, SupabaseError):
+        return exc.message, exc.message_hi
+    return str(exc), str(exc)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 app = FastAPI(title="KirayaSetu", docs_url=None, redoc_url=None, openapi_url=None)
@@ -288,7 +377,7 @@ async def health() -> Dict[str, str]:
 @app.get("/set-lang")
 async def set_language(request: Request, lang: str = "en", next: str = "/") -> RedirectResponse:
     chosen = get_lang(lang)
-    target = next if next.startswith("/") and not next.startswith("//") else "/"
+    target = safe_local_redirect(next, "/")
     resp = RedirectResponse(url=target, status_code=303)
     resp.set_cookie(LANG_COOKIE, chosen, max_age=60 * 60 * 24 * 365, samesite="lax", path="/")
 
@@ -395,6 +484,13 @@ async def register_owner(
     property_address: str = Form(""),
 ):
     lang = get_request_lang(request)
+    if len(password or "") < 8:
+        return redirect_with_flash(
+            "/register-owner",
+            "error",
+            "Password must be at least 8 characters.",
+            "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।",
+        )
     redirect_to = f"{_public_base_url(request)}/auth/callback"
     clean_email = email.strip().lower()
     try:
@@ -433,6 +529,13 @@ async def register_tenant(
     password: str = Form(...),
     owner_code: str = Form(""),
 ):
+    if len(password or "") < 8:
+        return redirect_with_flash(
+            "/login",
+            "error",
+            "Password must be at least 8 characters.",
+            "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।",
+        )
     redirect_to = f"{_public_base_url(request)}/auth/callback"
     clean_email = email.strip().lower()
     try:
@@ -465,11 +568,29 @@ async def login_submit(
     request: Request,
     identifier: str = Form(""),
     credential: str = Form(""),
-    phone: str = Form(""),
-    pin: str = Form(""),
+    email: str = Form(""),
+    password: str = Form(""),
 ):
-    ident = (identifier or phone).strip()
-    cred = (credential or pin).strip()
+    ident = (identifier or email).strip().lower()
+    cred = credential or password
+    client_ip = _web_client_ip(request)
+    rem_ip = _check_web_ip_limit(client_ip, f"login:{ident}")
+    if rem_ip > 0:
+        resp = redirect_with_flash(
+            "/login",
+            "error",
+            f"Too many login attempts from your network. Wait {rem_ip}s.",
+            f"आपके नेटवर्क से कई प्रयास हुए हैं। कृपया {rem_ip} सेकंड प्रतीक्षा करें।",
+        )
+        set_lockout(resp, remaining_seconds=rem_ip)
+        return resp
+    if "@" not in ident:
+        return redirect_with_flash(
+            "/login",
+            "error",
+            "Please login with your Email ID and password.",
+            "कृपया अपने ईमेल पते और पासवर्ड से लॉग इन करें।",
+        )
     try:
         res = await db.invoke_function(
             "auth-pin",
@@ -490,13 +611,7 @@ async def login_submit(
                 exc.message,
                 exc.message_hi,
             )
-        if payload.get("user_not_found"):
-            return redirect_with_flash(
-                "/login?register=1",
-                "warn",
-                "No user found. Please register here.",
-                "कोई उपयोगकर्ता नहीं मिला। कृपया यहाँ पंजीकरण करें।",
-            )
+        _record_web_ip_failure(client_ip, f"login:{ident}")
         resp = redirect_with_flash("/login", "error", exc.message, exc.message_hi)
         rem = int(payload.get("remaining_seconds") or 0)
         req_adm = bool(payload.get("requires_admin_unlock"))
@@ -509,12 +624,92 @@ async def login_submit(
             )
         return resp
 
+    _clear_web_ip_failures(client_ip, f"login:{ident}")
     role = res.get("role", "tenant")
-    email = str(res.get("email") or "")
+    res_email = str(res.get("email") or "")
     email_verified = bool(res.get("email_verified"))
     target = _role_home(role) if email_verified else "/verify-email"
     resp = RedirectResponse(url=target, status_code=303)
-    set_session_cookies(resp, res["session"], role, email=email, email_verified=email_verified)
+    set_session_cookies(resp, res["session"], role, email=res_email, email_verified=email_verified)
+    return resp
+
+
+@app.get("/forgot-password", response_class=HTMLResponse)
+async def forgot_password_page(request: Request):
+    lang = get_request_lang(request)
+    return render(request, "forgot_password.html", None, lang, {"page_title": t("forgot_password_title", lang)})
+
+
+@app.post("/forgot-password")
+async def forgot_password_submit(request: Request, email: str = Form(...)):
+    clean_email = email.strip().lower()
+    client_ip = _web_client_ip(request)
+    if _check_web_ip_limit(client_ip, f"reset:{clean_email}") > 0:
+        return redirect_with_flash(
+            "/forgot-password",
+            "error",
+            "Too many reset requests. Please wait a minute and try again.",
+            "कई रीसेट अनुरोध किए गए हैं। कृपया एक मिनट बाद दोबारा प्रयास करें।",
+        )
+    _record_web_ip_failure(client_ip, f"reset:{clean_email}")
+    redirect_to = f"{_public_base_url(request)}/auth/callback"
+    try:
+        res = await db.invoke_function(
+            "auth-pin",
+            {"action": "request_password_reset", "email": clean_email, "redirect_to": redirect_to},
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/forgot-password", "error", exc.message, exc.message_hi)
+    return redirect_with_flash(
+        "/login",
+        "info",
+        res.get("message") or "If an account exists for that email, a password reset link has been sent.",
+        res.get("message_hi") or "यदि इस ईमेल से कोई खाता जुड़ा है, तो पासवर्ड रीसेट लिंक भेज दिया गया है।",
+    )
+
+
+@app.get("/reset-password", response_class=HTMLResponse)
+async def reset_password_page(request: Request):
+    rec = decode_signed_cookie(request.cookies.get(RECOVERY_COOKIE) or "")
+    if not rec or not rec.get("access_token"):
+        return redirect_with_flash(
+            "/forgot-password",
+            "error",
+            "Password reset link is missing or expired. Request a new link.",
+            "पासवर्ड रीसेट लिंक समाप्त हो गया है। कृपया नया लिंक मंगाएँ।",
+        )
+    lang = get_request_lang(request)
+    return render(request, "reset_password.html", None, lang, {"page_title": t("reset_password_title", lang)})
+
+
+@app.post("/reset-password")
+async def reset_password_submit(
+    request: Request,
+    new_password: str = Form(...),
+    confirm_password: str = Form(...),
+):
+    rec = decode_signed_cookie(request.cookies.get(RECOVERY_COOKIE) or "")
+    if not rec or not rec.get("access_token"):
+        return redirect_with_flash("/forgot-password", "error", "Reset session expired. Please request a new reset email.", "सत्र समाप्त हो गया। कृपया नया रीसेट ईमेल मंगाएँ।")
+    if len(new_password or "") < 8:
+        return redirect_with_flash("/reset-password", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।")
+    if new_password != confirm_password:
+        return redirect_with_flash("/reset-password", "error", "Passwords do not match.", "दोनों पासवर्ड मेल नहीं खाते।")
+    try:
+        await db.invoke_function(
+            "auth-pin",
+            {"action": "complete_password_reset", "new_password": new_password},
+            str(rec["access_token"]),
+        )
+    except SupabaseError as exc:
+        return redirect_with_flash("/reset-password", "error", exc.message, exc.message_hi)
+    resp = redirect_with_flash(
+        "/login",
+        "success",
+        "Password updated! Please log in with your email and new password.",
+        "पासवर्ड बदल गया! अब अपने ईमेल और नए पासवर्ड से लॉग इन करें।",
+    )
+    resp.delete_cookie(RECOVERY_COOKIE, path="/")
     return resp
 
 
@@ -539,6 +734,7 @@ async def auth_google_start(
     )
     authorize_url = f"{settings.supabase_url}/auth/v1/authorize?{params}"
     resp = RedirectResponse(url=authorize_url, status_code=302)
+    allowed_mode = mode if mode in ("link_old", "admin_setup") else "login"
     resp.set_cookie(
         key=PKCE_COOKIE,
         value=encode_signed_cookie(
@@ -546,7 +742,7 @@ async def auth_google_start(
                 "verifier": verifier,
                 "client": "android" if client == "android" else "web",
                 "handoff": handoff.strip()[:64],
-                "mode": "link_old" if mode == "link_old" else "login",
+                "mode": allowed_mode,
             }
         ),
         httponly=True,
@@ -583,18 +779,32 @@ async def auth_oauth_callback(
             session_data = await db.verify_token_hash(token_hash, type or "signup")
         except SupabaseError as exc:
             return redirect_with_flash("/login", "error", exc.message, exc.message_hi)
+        if type == "recovery":
+            resp = RedirectResponse(url="/reset-password", status_code=303)
+            resp.set_cookie(
+                key=RECOVERY_COOKIE,
+                value=encode_signed_cookie({"access_token": session_data.get("access_token", "")}),
+                httponly=True,
+                samesite="lax",
+                secure=get_settings().is_production,
+                max_age=600,
+                path="/",
+            )
+            return resp
         return await _finish_oauth_session(request, session_data, client_kind, handoff_id, mode, lang)
 
     if not code:
-        # Handle implicit/hash fragment email confirmation (#access_token=...) or OAuth redirects directly into login
-        html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Completing Sign-In...</title></head>
+        # Handle implicit/hash fragment email confirmation or recovery (#access_token=...&type=recovery)
+        cb_nonce = secrets.token_urlsafe(24)
+        html = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Completing Sign-In...</title></head>
 <body style="font-family:sans-serif;text-align:center;padding:3rem;background:#f8fafc;">
 <p style="font-size:16px;color:#0b2545;">Verifying and signing you in, please wait...</p>
 <script>
 const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 const at = hash.get('access_token');
+const ftype = hash.get('type') || '';
 const errDesc = hash.get('error_description') || hash.get('error');
-if (at) {
+if (at) {{
   const form = document.createElement('form');
   form.method = 'POST';
   form.action = '/auth/callback-fragment';
@@ -604,15 +814,31 @@ if (at) {
   const rt = document.createElement('input');
   rt.type = 'hidden'; rt.name = 'refresh_token'; rt.value = hash.get('refresh_token') || '';
   form.appendChild(rt);
+  const ft = document.createElement('input');
+  ft.type = 'hidden'; ft.name = 'flow_type'; ft.value = ftype;
+  form.appendChild(ft);
+  const nc = document.createElement('input');
+  nc.type = 'hidden'; nc.name = 'cb_nonce'; nc.value = '{cb_nonce}';
+  form.appendChild(nc);
   document.body.appendChild(form);
   form.submit();
-} else if (errDesc) {
+}} else if (errDesc) {{
   document.body.innerHTML = '<div style="max-width:420px;margin:2rem auto;background:#fff;padding:1.5rem;border-radius:12px;border:1px solid #f4b8b5;color:#c5221f;"><h3>Verification link error</h3><p>' + errDesc.replace(/</g, '&lt;') + '</p><a href="/login" style="display:inline-block;margin-top:8px;padding:10px 18px;background:#0f62fe;color:#fff;border-radius:8px;text-decoration:none;">Go to Login</a></div>';
-} else {
+}} else {{
   window.location.replace('/login');
-}
+}}
 </script></body></html>"""
-        return HTMLResponse(content=html)
+        resp = HTMLResponse(content=html)
+        resp.set_cookie(
+            key=CB_CSRF_COOKIE,
+            value=encode_signed_cookie({"nonce": cb_nonce}),
+            httponly=True,
+            samesite="lax",
+            secure=get_settings().is_production,
+            max_age=300,
+            path="/",
+        )
+        return resp
 
     if not verifier:
         return redirect_with_flash("/login", "error", "Login session expired. Please try again.", "लॉग इन सत्र समाप्त हो गया। कृपया दोबारा प्रयास करें।")
@@ -630,22 +856,44 @@ async def auth_oauth_callback_fragment(
     request: Request,
     access_token: str = Form(...),
     refresh_token: str = Form(""),
+    flow_type: str = Form(""),
+    cb_nonce: str = Form(""),
 ):
     lang = get_request_lang(request)
-    pkce = decode_signed_cookie(request.cookies.get(PKCE_COOKIE) or "") or {}
+    pkce = decode_signed_cookie(request.cookies.get(PKCE_COOKIE) or "")
+    cb_cookie = decode_signed_cookie(request.cookies.get(CB_CSRF_COOKIE) or "")
+    csrf_ok = bool(cb_cookie and cb_nonce and hmac.compare_digest(str(cb_cookie.get("nonce") or ""), cb_nonce))
+    if not pkce and not csrf_ok:
+        return Response(content="Forbidden: invalid or missing callback session", status_code=403)
+    if flow_type.strip().lower() == "recovery":
+        resp = RedirectResponse(url="/reset-password", status_code=303)
+        resp.set_cookie(
+            key=RECOVERY_COOKIE,
+            value=encode_signed_cookie({"access_token": access_token}),
+            httponly=True,
+            samesite="lax",
+            secure=get_settings().is_production,
+            max_age=600,
+            path="/",
+        )
+        resp.delete_cookie(CB_CSRF_COOKIE, path="/")
+        return resp
+    pkce_data = pkce or {}
     session_data = {
         "access_token": access_token,
         "refresh_token": refresh_token,
         "expires_at": int(time.time()) + 3600,
     }
-    return await _finish_oauth_session(
+    resp = await _finish_oauth_session(
         request,
         session_data,
-        pkce.get("client", "web"),
-        pkce.get("handoff", ""),
-        pkce.get("mode", "login"),
+        pkce_data.get("client", "web"),
+        pkce_data.get("handoff", ""),
+        pkce_data.get("mode", "login"),
         lang,
     )
+    resp.delete_cookie(CB_CSRF_COOKIE, path="/")
+    return resp
 
 
 async def _ensure_session_user_id(session_obj: Dict[str, Any], fallback_uid: str = "", fallback_email: str = "") -> Dict[str, Any]:
@@ -726,7 +974,7 @@ async def _finish_oauth_session(
     )
 
     if client_kind == "android" and handoff_id:
-        handoff_payload = {**res, "session": resolved_session}
+        handoff_payload = {**res, "session": resolved_session, "admin_setup": mode == "admin_setup"}
         try:
             await db.invoke_function(
                 "auth-pin",
@@ -747,6 +995,13 @@ async def _finish_oauth_session(
         return resp
 
     if res.get("status") == "needs_registration":
+        is_adm_setup = False
+        if mode == "admin_setup":
+            try:
+                boot = await db.invoke_function("auth-pin", {"action": "check_admin_bootstrap"})
+                is_adm_setup = not bool(boot.get("admin_exists"))
+            except SupabaseError:
+                is_adm_setup = False
         settings = get_settings()
         resp = RedirectResponse(url="/auth/complete-google", status_code=303)
         resp.set_cookie(
@@ -758,6 +1013,7 @@ async def _finish_oauth_session(
                     "expires_at": int(resolved_session.get("expires_at") or (time.time() + 3600)),
                     "email": res.get("email", ""),
                     "full_name": res.get("full_name", ""),
+                    "admin_setup": is_adm_setup,
                 }
             ),
             httponly=True,
@@ -830,20 +1086,32 @@ async def complete_google_submit(
         return redirect_with_flash("/login", "error", "Google registration session expired. Please try again.")
     lang = get_request_lang(request)
     try:
-        res = await db.invoke_function(
-            "auth-pin",
-            {
-                "action": "oauth_complete_registration",
-                "access_token": onboard["access_token"],
-                "role_choice": role_choice.strip(),
-                "full_name": full_name.strip(),
-                "phone": normalize_phone(phone),
-                "owner_code": owner_code.strip(),
-                "property_name": property_name.strip(),
-                "property_address": property_address.strip(),
-                "preferred_language": lang,
-            },
-        )
+        if onboard.get("admin_setup") or role_choice.strip() == "admin":
+            res = await db.invoke_function(
+                "auth-pin",
+                {
+                    "action": "register_admin_oauth",
+                    "access_token": onboard["access_token"],
+                    "full_name": full_name.strip(),
+                    "phone": normalize_phone(phone),
+                    "preferred_language": lang,
+                },
+            )
+        else:
+            res = await db.invoke_function(
+                "auth-pin",
+                {
+                    "action": "oauth_complete_registration",
+                    "access_token": onboard["access_token"],
+                    "role_choice": role_choice.strip(),
+                    "full_name": full_name.strip(),
+                    "phone": normalize_phone(phone),
+                    "owner_code": owner_code.strip(),
+                    "property_name": property_name.strip(),
+                    "property_address": property_address.strip(),
+                    "preferred_language": lang,
+                },
+            )
     except SupabaseError as exc:
         return redirect_with_flash("/auth/complete-google", "error", exc.message, exc.message_hi)
 
@@ -927,6 +1195,8 @@ async def verify_email_register_old_user(
     if not user:
         return RedirectResponse(url="/login", status_code=303)
     clean_email = email.strip().lower()
+    if new_password and len(new_password) < 8:
+        return redirect_with_flash("/verify-email", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     redirect_to = f"{_public_base_url(request)}/auth/callback"
     try:
         res = await db.invoke_function(
@@ -1022,10 +1292,15 @@ async def verify_email_check_submit(request: Request):
 
 
 @app.post("/logout")
-async def logout() -> RedirectResponse:
+async def logout(request: Request) -> RedirectResponse:
+    user = await get_current_user(request)
+    if user and user.access_token:
+        await db.sign_out(user.access_token)
     resp = RedirectResponse(url="/login", status_code=303)
     clear_session_cookies(resp)
     clear_admin_backup_cookie(resp)
+    resp.delete_cookie(PKCE_COOKIE, path="/")
+    resp.delete_cookie(CB_CSRF_COOKIE, path="/")
     return resp
 
 
@@ -1067,9 +1342,17 @@ async def hidden_admin_setup(
     request: Request,
     full_name: str = Form(...),
     phone: str = Form(...),
-    pin: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
 ):
     lang = get_request_lang(request)
+    if len(password or "") < 8:
+        return redirect_with_flash(
+            "/ks-admin",
+            "error",
+            "Admin password must be at least 8 characters.",
+            "एडमिन पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।",
+        )
     try:
         res = await db.invoke_function(
             "auth-pin",
@@ -1077,7 +1360,8 @@ async def hidden_admin_setup(
                 "action": "register_admin",
                 "full_name": full_name.strip(),
                 "phone": normalize_phone(phone),
-                "pin": pin.strip(),
+                "email": email.strip().lower(),
+                "password": password,
                 "preferred_language": lang,
             },
         )
@@ -1085,7 +1369,7 @@ async def hidden_admin_setup(
         return redirect_with_flash("/ks-admin", "error", exc.message, exc.message_hi)
 
     resp = redirect_with_flash("/admin", "success", "Admin account ready!", "एडमिन खाता बन गया!")
-    set_session_cookies(resp, res["session"], "admin")
+    set_session_cookies(resp, res["session"], "admin", email=str(res.get("email") or ""), email_verified=True)
     return resp
 
 
@@ -1094,11 +1378,19 @@ async def hidden_admin_login(
     request: Request,
     identifier: str = Form(""),
     credential: str = Form(""),
-    phone: str = Form(""),
-    pin: str = Form(""),
+    email: str = Form(""),
+    password: str = Form(""),
 ):
-    ident = (identifier or phone).strip()
-    cred = (credential or pin).strip()
+    ident = (identifier or email).strip().lower()
+    cred = credential or password
+    client_ip = _web_client_ip(request)
+    rem_ip = _check_web_ip_limit(client_ip, f"admin:{ident}")
+    if rem_ip > 0:
+        resp = redirect_with_flash("/ks-admin", "error", f"Too many login attempts from your network. Wait {rem_ip}s.", f"कई प्रयास हुए हैं। कृपया {rem_ip} सेकंड प्रतीक्षा करें।")
+        set_lockout(resp, remaining_seconds=rem_ip)
+        return resp
+    if "@" not in ident:
+        return redirect_with_flash("/ks-admin", "error", "Admin login requires your Email ID and password.", "एडमिन लॉग इन के लिए ईमेल पता और पासवर्ड आवश्यक है।")
     try:
         res = await db.invoke_function(
             "auth-pin",
@@ -1109,6 +1401,7 @@ async def hidden_admin_login(
         if payload.get("email_verification_pending"):
             q_email = urllib.parse.quote(str(payload.get("email") or ident))
             return redirect_with_flash(f"/verify-email?email={q_email}", "info", exc.message, exc.message_hi)
+        _record_web_ip_failure(client_ip, f"admin:{ident}")
         resp = redirect_with_flash("/ks-admin", "error", exc.message, exc.message_hi)
         rem = int(payload.get("remaining_seconds") or 0)
         req_adm = bool(payload.get("requires_admin_unlock"))
@@ -1124,10 +1417,11 @@ async def hidden_admin_login(
     if res.get("role") != "admin":
         return redirect_with_flash("/ks-admin", "error", "Only Admin accounts can login here.", "यहाँ केवल एडमिन ही लॉग इन कर सकते हैं।")
 
-    email = str(res.get("email") or "")
+    _clear_web_ip_failures(client_ip, f"admin:{ident}")
+    res_email = str(res.get("email") or "")
     email_verified = bool(res.get("email_verified"))
     resp = RedirectResponse(url="/admin" if email_verified else "/verify-email", status_code=303)
-    set_session_cookies(resp, res["session"], "admin", email=email, email_verified=email_verified)
+    set_session_cookies(resp, res["session"], "admin", email=res_email, email_verified=email_verified)
     return resp
 
 
@@ -1360,7 +1654,7 @@ async def admin_restore_tenant(request: Request, tenant_id: str, redirect_to: st
         if request.headers.get("x-requested-with", "").lower() == "fetch":
             return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
-    target = redirect_to if redirect_to.startswith("/admin") else "/admin?tab=deleted"
+    target = safe_local_redirect(redirect_to, "/admin?tab=deleted", ("/admin",))
     try:
         restored = await db.rpc("admin_restore_tenant", user.access_token, {"p_tenant_id": tenant_id})
     except SupabaseError as exc:
@@ -1378,8 +1672,8 @@ async def admin_restore_tenant(request: Request, tenant_id: str, redirect_to: st
         request,
         target,
         "success",
-        "Tenant restored to Owner records! (Owner/Admin can set a fresh 4-digit PIN if login is needed.)",
-        "किरायेदार का रिकॉर्ड वापस बहाल कर दिया गया! (लॉग इन के लिए नया 4-अंक का पिन सेट कर सकते हैं।)",
+        "Tenant restored to Owner records! (Owner/Admin can set an Email & Password in Edit Profile if login is needed.)",
+        "किरायेदार का रिकॉर्ड वापस बहाल कर दिया गया! (लॉग इन के लिए ईमेल और पासवर्ड सेट कर सकते हैं।)",
         user,
     )
 
@@ -1391,7 +1685,7 @@ async def admin_delete_tenant(request: Request, tenant_id: str, redirect_to: str
         if request.headers.get("x-requested-with", "").lower() == "fetch":
             return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
-    target = redirect_to if redirect_to.startswith("/admin") else "/admin"
+    target = safe_local_redirect(redirect_to, "/admin", ("/admin",))
     try:
         await db.invoke_function(
             "auth-pin",
@@ -1417,7 +1711,7 @@ async def admin_deactivate_owner(request: Request, owner_id: str, redirect_to: s
         if request.headers.get("x-requested-with", "").lower() == "fetch":
             return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
         return RedirectResponse(url="/ks-admin", status_code=303)
-    target = redirect_to if redirect_to.startswith("/admin") else "/admin"
+    target = safe_local_redirect(redirect_to, "/admin", ("/admin",))
     try:
         await db.invoke_function(
             "auth-pin",
@@ -1567,8 +1861,8 @@ async def admin_review_payment(
         await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": note.strip()})
     except SupabaseError as exc:
         return admin_action_response(request, "/admin?tab=approvals", "error", exc.message, exc.message_hi, user, exc.status_code)
-    msg_en = "Cash payment approved!" if decision == "approve" else "Cash payment rejected."
-    msg_hi = "नकद भुगतान मंज़ूर!" if decision == "approve" else "नकद भुगतान अस्वीकार।"
+    msg_en = "Payment approved!" if decision == "approve" else "Payment rejected."
+    msg_hi = "भुगतान मंज़ूर हो गया!" if decision == "approve" else "भुगतान अस्वीकार किया गया।"
     return admin_action_response(request, "/admin?tab=approvals", "success", msg_en, msg_hi, user)
 
 
@@ -1587,12 +1881,15 @@ async def admin_create_owner(
     property_name: str = Form(...),
     property_address: str = Form(""),
     phone: str = Form(...),
-    pin: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(""),
     approval_status: str = Form("approved"),
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
+    if password and len(password) < 8:
+        return redirect_with_flash("/admin/owners/new", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     try:
         await db.invoke_function(
             "auth-pin",
@@ -1602,7 +1899,8 @@ async def admin_create_owner(
                 "property_name": property_name.strip(),
                 "property_address": property_address.strip(),
                 "phone": normalize_phone(phone),
-                "pin": pin.strip(),
+                "email": email.strip().lower(),
+                "password": password,
                 "approval_status": approval_status,
             },
             user.access_token,
@@ -1631,12 +1929,15 @@ async def admin_update_owner(
     property_name: str = Form(...),
     property_address: str = Form(""),
     phone: str = Form(...),
+    email: str = Form(""),
     approval_status: str = Form("approved"),
-    pin: str = Form(""),
+    password: str = Form(""),
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
+    if password and len(password) < 8:
+        return redirect_with_flash(f"/admin/owners/{owner_id}/edit", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     try:
         await db.invoke_function(
             "auth-pin",
@@ -1647,8 +1948,9 @@ async def admin_update_owner(
                 "property_name": property_name.strip(),
                 "property_address": property_address.strip(),
                 "phone": normalize_phone(phone),
+                "email": email.strip().lower(),
                 "approval_status": approval_status,
-                "pin": pin.strip(),
+                "password": password,
             },
             user.access_token,
         )
@@ -1679,6 +1981,7 @@ async def admin_create_tenant(
     full_name: str = Form(...),
     room_number: str = Form(""),
     phone: str = Form(""),
+    email: str = Form(""),
     hometown: str = Form(...),
     last_location: str = Form(...),
     aadhaar_number: str = Form(...),
@@ -1688,11 +1991,13 @@ async def admin_create_tenant(
     monthly_rent: str = Form("0"),
     rent_due_day: str = Form("1"),
     approval_status: str = Form("approved"),
-    pin: str = Form(""),
+    password: str = Form(""),
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
+    if password and len(password) < 8:
+        return redirect_with_flash("/admin/tenants/new", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     try:
         rent_val = parse_whole_number(monthly_rent, "Monthly rent", minimum=0)
         due_val = parse_whole_number(rent_due_day, "Rent due day", minimum=1, maximum=28)
@@ -1704,7 +2009,8 @@ async def admin_create_tenant(
                 "full_name": full_name.strip(),
                 "room_number": room_number.strip(),
                 "phone": normalize_phone(phone) if phone.strip() else "",
-                "pin": pin.strip(),
+                "email": email.strip().lower(),
+                "password": password,
                 "hometown": hometown.strip(),
                 "last_location": last_location.strip(),
                 "aadhaar_number": "".join(c for c in aadhaar_number if c.isdigit()),
@@ -1750,6 +2056,7 @@ async def admin_update_tenant(
     full_name: str = Form(...),
     room_number: str = Form(""),
     phone: str = Form(""),
+    email: str = Form(""),
     hometown: str = Form(...),
     last_location: str = Form(...),
     aadhaar_number: str = Form(...),
@@ -1761,11 +2068,13 @@ async def admin_update_tenant(
     monthly_rent: str = Form("0"),
     rent_due_day: str = Form("1"),
     approval_status: str = Form("approved"),
-    pin: str = Form(""),
+    password: str = Form(""),
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
         return RedirectResponse(url="/ks-admin", status_code=303)
+    if password and len(password) < 8:
+        return redirect_with_flash(f"/admin/tenants/{tenant_id}/edit", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     try:
         rent_val = parse_whole_number(monthly_rent, "Monthly rent", minimum=0)
         due_val = parse_whole_number(rent_due_day, "Rent due day", minimum=1, maximum=28)
@@ -1777,7 +2086,8 @@ async def admin_update_tenant(
                 "full_name": full_name.strip(),
                 "room_number": room_number.strip(),
                 "phone": normalize_phone(phone) if phone.strip() else "",
-                "pin": pin.strip(),
+                "email": email.strip().lower(),
+                "password": password,
                 "hometown": hometown.strip(),
                 "last_location": last_location.strip(),
                 "aadhaar_number": "".join(c for c in aadhaar_number if c.isdigit()),
@@ -1802,6 +2112,7 @@ async def admin_impersonate_user(
     request: Request,
     target_role: str = Form(...),
     target_id: str = Form(...),
+    reason: str = Form(""),
 ):
     user = await get_current_user(request)
     if not user or user.role != "admin":
@@ -1809,16 +2120,16 @@ async def admin_impersonate_user(
     try:
         res = await db.invoke_function(
             "auth-pin",
-            {"action": "admin_impersonate", "target_role": target_role.strip(), "target_id": target_id.strip()},
+            {"action": "admin_impersonate", "target_role": target_role.strip(), "target_id": target_id.strip(), "reason": reason.strip()},
             user.access_token,
         )
     except SupabaseError as exc:
         return redirect_with_flash("/admin", "error", exc.message, exc.message_hi, user)
 
     dest = "/owner" if res.get("role") == "owner" else "/tenant"
-    resp = redirect_with_flash(dest, "info", f"Impersonating {res.get('label', target_role)}. Use the top banner to return to Admin.", f"आप {res.get('label', target_role)} के रूप में देख रहे हैं।", None)
+    resp = redirect_with_flash(dest, "info", f"Impersonating {res.get('label', target_role)} (30m max). Use the top banner to return to Admin.", f"आप {res.get('label', target_role)} के रूप में देख रहे हैं।", None)
     set_admin_backup_cookie(resp, user, str(res.get("role", target_role)), str(res.get("label", "")))
-    set_session_cookies(resp, res["session"], str(res.get("role", target_role)), email_verified=True)
+    set_session_cookies(resp, res["session"], str(res.get("role", target_role)), email_verified=True, max_age=60 * 30)
     return resp
 
 
@@ -2033,7 +2344,8 @@ async def owner_create_tenant(request: Request):
     full_name = str(form.get("full_name", "")).strip()
     room_number = str(form.get("room_number", "")).strip()
     phone = str(form.get("phone", "")).strip()
-    login_pin = str(form.get("login_pin", "")).strip()
+    login_email = str(form.get("login_email", "")).strip().lower()
+    login_password = str(form.get("login_password", ""))
     hometown = str(form.get("hometown", "")).strip()
     last_location = str(form.get("last_location", "")).strip()
     aadhaar_number = str(form.get("aadhaar_number", ""))
@@ -2060,8 +2372,10 @@ async def owner_create_tenant(request: Request):
     if clean_phone is not None and len(clean_phone) != 10:
         return redirect_with_flash("/owner/tenants/new", "error", "Tenant mobile must be 10 digits.", "किरायेदार मोबाइल 10 अंकों का होना चाहिए।", user)
 
-    if login_pin and (not login_pin.isdigit() or len(login_pin) != 4 or not clean_phone):
-        return redirect_with_flash("/owner/tenants/new", "error", "Login PIN requires a 10-digit mobile and 4-digit PIN.", "लॉग इन पिन के लिए 10-अंक मोबाइल और 4-अंक पिन जरूरी है।", user)
+    if login_email and "@" not in login_email:
+        return redirect_with_flash("/owner/tenants/new", "error", "Enter a valid Email ID for tenant login.", "किरायेदार लॉग इन के लिए सही ईमेल पता दर्ज करें।", user)
+    if login_password and (len(login_password) < 8 or not login_email):
+        return redirect_with_flash("/owner/tenants/new", "error", "Login password must be at least 8 characters and requires an Email ID.", "लॉग इन पासवर्ड कम से कम 8 अक्षरों का होना चाहिए और ईमेल पता आवश्यक है।", user)
 
     try:
         monthly_rent = parse_whole_number(raw_rent, "Monthly rent", minimum=0)
@@ -2143,10 +2457,10 @@ async def owner_create_tenant(request: Request):
                 )
                 await db.update("household_members", user.access_token, {"id": f"eq.{member['id']}"}, {"id_doc_path": m_path}, returning=False)
 
-        if clean_phone and login_pin:
+        if login_email:
             await db.invoke_function(
                 "auth-pin",
-                {"action": "owner_provision_tenant_login", "tenant_id": tid, "phone": clean_phone, "pin": login_pin},
+                {"action": "owner_provision_tenant_email_login", "tenant_id": tid, "email": login_email, "password": login_password},
                 user.access_token,
             )
     except SupabaseError as exc:
@@ -2446,8 +2760,8 @@ async def owner_remove_member(request: Request, member_id: str):
 async def owner_provision_login(
     request: Request,
     tenant_id: str,
-    phone: str = Form(...),
-    pin: str = Form(...),
+    email: str = Form(...),
+    password: str = Form(...),
 ):
     user, owner = await _require_owner_profile(request)
     if not user or not owner or owner.get("approval_status") != "approved":
@@ -2455,20 +2769,22 @@ async def owner_provision_login(
     _, err_resp = await _active_tenant_or_flash(user, tenant_id, f"/owner/tenants/{tenant_id}")
     if err_resp:
         return err_resp
+    if len(password or "") < 8:
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     try:
         await db.invoke_function(
             "auth-pin",
             {
-                "action": "owner_provision_tenant_login",
+                "action": "owner_provision_tenant_email_login",
                 "tenant_id": tenant_id,
-                "phone": normalize_phone(phone),
-                "pin": pin.strip(),
+                "email": email.strip().lower(),
+                "password": password,
             },
             user.access_token,
         )
     except SupabaseError as exc:
         return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash(f"/owner/tenants/{tenant_id}", "success", "4-digit PIN login updated!", "4-अंक का लॉग इन पिन सेट हो गया!", user)
+    return redirect_with_flash(f"/owner/tenants/{tenant_id}", "success", "Tenant Email login updated!", "किरायेदार का ईमेल लॉग इन अपडेट हो गया!", user)
 
 
 @app.post("/owner/tenants/{tenant_id}/payments")
@@ -2518,7 +2834,8 @@ async def owner_log_tenant_payment(
             },
         )
     except (SupabaseError, ValueError) as exc:
-        return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "error", str(exc), str(exc), user)
+        m_en, m_hi = _exc_bilingual(exc)
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "error", m_en, m_hi, user)
     return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "success", "Payment recorded!", "भुगतान दर्ज हो गया!", user)
 
 
@@ -2664,13 +2981,13 @@ async def owner_review_payment(
     user, owner = await _require_owner_profile(request)
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
-    target = redirect_to if redirect_to.startswith("/") else "/owner/approvals"
+    target = safe_local_redirect(redirect_to, "/owner/approvals", ("/owner",))
     try:
         await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": note.strip()})
     except SupabaseError as exc:
         return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
-    msg_en = "Cash payment approved!" if decision == "approve" else "Cash payment rejected."
-    msg_hi = "नकद भुगतान मंज़ूर हो गया!" if decision == "approve" else "नकद भुगतान अस्वीकार किया गया।"
+    msg_en = "Payment approved!" if decision == "approve" else "Payment rejected."
+    msg_hi = "भुगतान मंज़ूर हो गया!" if decision == "approve" else "भुगतान अस्वीकार किया गया।"
     return redirect_with_flash(target, "success", msg_en, msg_hi, user)
 
 
@@ -2685,7 +3002,7 @@ async def owner_update_payment(
     user, owner = await _require_owner_profile(request)
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
-    target = redirect_to if redirect_to.startswith("/") else "/owner/payments"
+    target = safe_local_redirect(redirect_to, "/owner/payments", ("/owner",))
     try:
         p_row = await db.select("payments", user.access_token, {"id": f"eq.{payment_id}", "select": "id,tenant_id"}, single=True)
         if p_row and p_row.get("tenant_id"):
@@ -2701,7 +3018,8 @@ async def owner_update_payment(
             returning=False,
         )
     except (SupabaseError, ValueError) as exc:
-        return redirect_with_flash(target, "error", str(exc), str(exc), user)
+        m_en, m_hi = _exc_bilingual(exc)
+        return redirect_with_flash(target, "error", m_en, m_hi, user)
     return redirect_with_flash(target, "success", "Payment updated by Owner!", "भुगतान अपडेट हो गया!", user)
 
 
@@ -2869,7 +3187,8 @@ async def owner_payments_quick_log(
             },
         )
     except (SupabaseError, ValueError) as exc:
-        return redirect_with_flash(f"/owner/payments?month={billing_month}", "error", str(exc), str(exc), user)
+        m_en, m_hi = _exc_bilingual(exc)
+        return redirect_with_flash(f"/owner/payments?month={billing_month}", "error", m_en, m_hi, user)
     return redirect_with_flash(f"/owner/payments?month={billing_month}", "success", "Payment saved!", "भुगतान दर्ज हो गया!", user)
 
 
@@ -2939,25 +3258,27 @@ async def owner_settings_save(
     return redirect_with_flash("/owner/settings", "success", "Owner profile unchanged.", "प्रोफ़ाइल सेव है।", user)
 
 
-@app.post("/change-pin")
-async def change_user_pin(
+@app.post("/change-password")
+async def change_user_password(
     request: Request,
-    old_pin: str = Form(...),
-    new_pin: str = Form(...),
+    current_password: str = Form(...),
+    new_password: str = Form(...),
 ):
     user = await get_current_user(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
     target = "/owner/settings" if user.role == "owner" else "/tenant"
+    if len(new_password or "") < 8:
+        return redirect_with_flash(target, "error", "New password must be at least 8 characters.", "नया पासवर्ड कम से कम 8 अक्षरों का होना चाहिए।", user)
     try:
         await db.invoke_function(
             "auth-pin",
-            {"action": "change_pin", "old_pin": old_pin.strip(), "new_pin": new_pin.strip()},
+            {"action": "change_password", "current_password": current_password, "new_password": new_password},
             user.access_token,
         )
     except SupabaseError as exc:
         return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
-    return redirect_with_flash(target, "success", "PIN changed successfully!", "पिन सफलतापूर्वक बदल दिया गया!", user)
+    return redirect_with_flash(target, "success", "Password changed successfully!", "पासवर्ड सफलतापूर्वक बदल दिया गया!", user)
 
 
 # ---------------------------------------------------------------------------
@@ -3464,21 +3785,14 @@ async def tenant_log_payment(
             },
         )
     except (SupabaseError, ValueError) as exc:
-        return redirect_with_flash("/tenant/payments", "error", str(exc), str(exc), user)
+        m_en, m_hi = _exc_bilingual(exc)
+        return redirect_with_flash("/tenant/payments", "error", m_en, m_hi, user)
 
-    if payment_method == "cash":
-        return redirect_with_flash(
-            "/tenant/payments",
-            "success",
-            "Cash payment logged (Pending Owner approval). You can edit it for 18 minutes.",
-            "नकद भुगतान दर्ज हो गया (मालिक की मंज़ूरी बाकी)। आप 18 मिनट तक सुधार कर सकते हैं।",
-            user,
-        )
     return redirect_with_flash(
         "/tenant/payments",
         "success",
-        "Payment logged! You have 18 minutes to edit if needed.",
-        "भुगतान दर्ज हो गया! गलती होने पर आप अगले 18 मिनट तक इसे बदल सकते हैं।",
+        "Payment logged (Pending Owner approval). You can edit it for 18 minutes.",
+        "भुगतान दर्ज हो गया (मालिक की मंज़ूरी तक लंबित)। आप अगले 18 मिनट तक इसे बदल सकते हैं।",
         user,
     )
 
@@ -3530,7 +3844,8 @@ async def tenant_edit_payment(
 
         await db.update("payments", user.access_token, {"id": f"eq.{payment_id}"}, updates, returning=False)
     except (SupabaseError, ValueError) as exc:
-        return redirect_with_flash("/tenant/payments", "error", str(exc), str(exc), user)
+        m_en, m_hi = _exc_bilingual(exc)
+        return redirect_with_flash("/tenant/payments", "error", m_en, m_hi, user)
 
     return redirect_with_flash("/tenant/payments", "success", "Payment updated!", "भुगतान सुधार दिया गया!", user)
 

@@ -244,7 +244,7 @@ def test_admin_edit_create_impersonate_and_vacated_readonly():
 
     resp_co = client.post(
         "/admin/owners/new",
-        data={"full_name": "X", "property_name": "P", "phone": "9000000001", "pin": "1234"},
+        data={"full_name": "X", "property_name": "P", "phone": "9000000001", "email": "x@example.com"},
         follow_redirects=False,
     )
     assert resp_co.status_code == 303
@@ -382,10 +382,27 @@ def test_email_verification_link_logs_user_in_directly(monkeypatch):
 
     client = TestClient(app)
 
-    # 1) Implicit #access_token=... fragment callback POSTed from verification link page
-    r_frag = client.post(
+    # S12: Forged direct POST to /auth/callback-fragment without CSRF cookie + nonce is rejected (403)
+    r_forged = client.post(
         "/auth/callback-fragment",
         data={"access_token": "tok_frag_123", "refresh_token": "ref_frag_123"},
+        follow_redirects=False,
+    )
+    assert r_forged.status_code == 403
+
+    # 1) Legitimate browser flow: GET /auth/callback renders fragment bridge & sets ks_cb_csrf cookie
+    r_bridge = client.get("/auth/callback", follow_redirects=False)
+    assert r_bridge.status_code == 200
+    import re as _re
+    m_nonce = _re.search(r"nc\.name\s*=\s*'cb_nonce';\s*nc\.value\s*=\s*'([^']+)'", r_bridge.text)
+    assert m_nonce is not None
+    r_frag = client.post(
+        "/auth/callback-fragment",
+        data={
+            "access_token": "tok_frag_123",
+            "refresh_token": "ref_frag_123",
+            "cb_nonce": m_nonce.group(1),
+        },
         follow_redirects=False,
     )
     assert r_frag.status_code == 303
@@ -409,23 +426,23 @@ def test_email_verification_link_logs_user_in_directly(monkeypatch):
     assert decoded2["email_verified"] is True
 
 
-def test_deleted_or_missing_user_shows_register_prompt_not_lockout(monkeypatch):
+def test_s13_unified_login_error_no_enumeration(monkeypatch):
     from app import main as app_main
-    from app.dependencies import LOCKOUT_COOKIE
     from app.supabase_client import SupabaseError
 
     fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
-    assert "user_not_found: true" in fn_src
+    assert "user_not_found: true" not in fn_src
+    assert 'error: "Invalid login credentials."' in fn_src
 
-    async def fake_invoke_not_found(name: str, payload: dict, access_token: str | None = None):
+    async def fake_invoke_invalid(name: str, payload: dict, access_token: str | None = None):
         raise SupabaseError(
-            "No user found. Please register here.",
-            404,
-            "कोई उपयोगकर्ता नहीं मिला। कृपया यहाँ पंजीकरण करें।",
-            {"error": "No user found. Please register here.", "user_not_found": True},
+            "Invalid login credentials.",
+            401,
+            "गलत लॉग इन विवरण। कृपया जाँच कर दोबारा प्रयास करें।",
+            {"error": "Invalid login credentials."},
         )
 
-    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke_not_found)
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke_invalid)
 
     client = TestClient(app)
     resp = client.post(
@@ -434,8 +451,8 @@ def test_deleted_or_missing_user_shows_register_prompt_not_lockout(monkeypatch):
         follow_redirects=False,
     )
     assert resp.status_code == 303
-    assert resp.headers["location"] == "/login?register=1"
-    assert LOCKOUT_COOKIE not in resp.cookies
+    assert "/login?register=1" not in resp.headers.get("location", "")
+    assert resp.headers["location"] == "/login"
 
 
 def test_admin_optimistic_tenant_review_and_android_owner_picker(monkeypatch):
@@ -496,3 +513,656 @@ def test_admin_optimistic_tenant_review_and_android_owner_picker(monkeypatch):
     assert err_resp.status_code == 403
     assert err_resp.json()["ok"] is False
     assert "RPC denied" in err_resp.json()["error"]
+
+
+def test_s01_no_pins_min8_password_reset_and_first_admin_google_or_email(monkeypatch):
+    from app import main as app_main
+
+    fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
+    for forbidden in ("PIN_PEPPER", "pinToPassword", "isValidPin", "phoneToEmail", "KirayaSetu#Auth2026!", "4-digit PIN"):
+        assert forbidden not in fn_src
+
+    assert "function isValidPassword(pwd: string): boolean {\n  return pwd.length >= 8;" in fn_src
+    for action_name in ("register_admin_oauth", "request_password_reset", "complete_password_reset", "change_password", "owner_provision_tenant_email_login"):
+        assert action_name in fn_src
+
+    # Verify templates and Android code contain no 4-digit PIN prompts
+    login_html = (BASE_DIR / "templates" / "login.html").read_text(encoding="utf-8")
+    assert 'type="email"' in login_html
+    assert "/forgot-password" in login_html
+    assert "4-digit" not in login_html.lower()
+    and_auth = (BASE_DIR / "android_app" / "auth_views.py").read_text(encoding="utf-8")
+    assert "open_forgot_password" in and_auth
+    assert "register_admin_oauth" in and_auth
+    assert "4-digit" not in and_auth.lower()
+
+    captured = []
+
+    async def fake_invoke(name: str, payload: dict, access_token: str | None = None):
+        captured.append((payload, access_token))
+        act = payload.get("action")
+        if act == "check_admin_bootstrap":
+            return {"admin_exists": False}
+        if act == "oauth_resolve":
+            return {"status": "needs_registration", "email": "admin.g@example.com", "full_name": "Boss Google"}
+        if act in ("register_admin", "register_admin_oauth"):
+            return {
+                "session": {
+                    "access_token": "adm_tok",
+                    "refresh_token": "adm_ref",
+                    "expires_at": 9999999999,
+                    "user": {"id": "adm-1", "email": payload.get("email") or "admin.g@example.com"},
+                },
+                "role": "admin",
+                "user_id": "adm-1",
+                "email": payload.get("email") or "admin.g@example.com",
+                "email_verified": True,
+            }
+        if act == "request_password_reset":
+            return {"ok": True, "message": "If an account exists for that email, a password reset link has been sent.", "message_hi": "यदि इस ईमेल से कोई खाता जुड़ा है, तो पासवर्ड रीसेट लिंक भेज दिया गया है।"}
+        if act == "complete_password_reset":
+            return {"ok": True}
+        return {"ok": True}
+
+    async def fake_exchange(code: str, verifier: str):
+        return {"access_token": "g_adm_tok", "refresh_token": "g_adm_ref", "expires_at": 9999999999}
+
+    async def fake_verify_hash(token_hash: str, token_type: str = "signup"):
+        return {"access_token": "rec_tok_1", "refresh_token": "rec_ref_1", "expires_at": 9999999999}
+
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke)
+    monkeypatch.setattr(app_main.db, "exchange_pkce_code", fake_exchange)
+    monkeypatch.setattr(app_main.db, "verify_token_hash", fake_verify_hash)
+
+    client = TestClient(app)
+
+    # 1) Mobile-number login is rejected locally before calling auth-pin
+    r_mob = client.post("/login", data={"identifier": "9876543210", "credential": "Password123"}, follow_redirects=False)
+    assert r_mob.status_code == 303 and r_mob.headers["location"] == "/login"
+    assert captured == []
+
+    # 2) < 8 char passwords rejected on setup, owner register, tenant register
+    assert client.post("/ks-admin/setup", data={"full_name": "Boss", "phone": "9999900000", "email": "boss@example.com", "password": "short7!"}, follow_redirects=False).headers["location"] == "/ks-admin"
+    assert client.post("/register-owner", data={"full_name": "Ow", "phone": "9999900001", "email": "ow@example.com", "password": "short7!"}, follow_redirects=False).headers["location"] == "/register-owner"
+    assert client.post("/register-tenant", data={"full_name": "Tn", "phone": "9999900002", "email": "tn@example.com", "password": "short7!", "owner_code": "OWN-1001"}, follow_redirects=False).headers["location"] == "/login"
+    assert captured == []
+
+    # 3) First admin setup via Email + 8+ password succeeds
+    r_adm = client.post(
+        "/ks-admin/setup",
+        data={"full_name": "Boss", "phone": "9999900000", "email": "boss@example.com", "password": "StrongPassword!1"},
+        follow_redirects=False,
+    )
+    assert r_adm.status_code == 303 and r_adm.headers["location"] == "/admin"
+    assert captured[-1][0]["action"] == "register_admin"
+
+    # 4) First admin setup via Google Sign-In (/auth/google?mode=admin_setup -> /auth/complete-google -> register_admin_oauth)
+    c_google = TestClient(app)
+    r_g_start = c_google.get("/auth/google?mode=admin_setup", follow_redirects=False)
+    assert r_g_start.status_code == 302
+    r_g_cb = c_google.get("/auth/callback?code=g_code_1", follow_redirects=False)
+    assert r_g_cb.status_code == 303 and r_g_cb.headers["location"] == "/auth/complete-google"
+    r_g_page = c_google.get("/auth/complete-google")
+    assert r_g_page.status_code == 200 and 'name="role_choice" value="admin"' in r_g_page.text
+    r_g_done = c_google.post("/auth/complete-google", data={"role_choice": "admin", "full_name": "Boss Google", "phone": "9999900011"}, follow_redirects=False)
+    assert r_g_done.status_code == 303 and r_g_done.headers["location"] == "/admin"
+    assert any(p[0].get("action") == "register_admin_oauth" for p in captured)
+
+    # 5) Password reset by email: forgot-password -> recovery callback -> reset-password
+    r_fp = client.post("/forgot-password", data={"email": "user@example.com"}, follow_redirects=False)
+    assert r_fp.status_code == 303 and r_fp.headers["location"] == "/login"
+    assert any(p[0].get("action") == "request_password_reset" for p in captured)
+
+    c_rec = TestClient(app)
+    r_rec_cb = c_rec.get("/auth/callback?token_hash=rec_hash&type=recovery", follow_redirects=False)
+    assert r_rec_cb.status_code == 303 and r_rec_cb.headers["location"] == "/reset-password"
+    assert c_rec.get("/reset-password").status_code == 200
+    r_rec_bad = c_rec.post("/reset-password", data={"new_password": "short", "confirm_password": "short"}, follow_redirects=False)
+    assert r_rec_bad.headers["location"] == "/reset-password"
+    r_rec_ok = c_rec.post("/reset-password", data={"new_password": "NewStrongPass!9", "confirm_password": "NewStrongPass!9"}, follow_redirects=False)
+    assert r_rec_ok.status_code == 303 and r_rec_ok.headers["location"] == "/login"
+    assert any(p[0].get("action") == "complete_password_reset" and p[1] == "rec_tok_1" for p in captured)
+
+
+def test_s02_expiring_lockouts_and_ip_throttling(monkeypatch):
+    from app import main as app_main
+    from app.supabase_client import SupabaseError
+    from fastapi import Request
+
+    fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
+    mig14 = (BASE_DIR / "supabase" / "migrations" / "0014_owner_scope_ip_lockouts_audit.sql").read_text(encoding="utf-8")
+
+    # Stage 5 lockout (24h) expires rather than permanent dead-end
+    assert "LOCK_STAGE_SECONDS = [0, 60, 120, 240, 3600, 86400]" in fn_src
+    assert "Every lock (including 24h stage-5 lock) expires once locked_until passes" in fn_src
+    assert "create table if not exists public.auth_ip_rate_limits" in mig14.lower()
+
+    # Edge Function ignores client-spoofable x-forwarded-for & uses scoped (ip, id_hash) + high global spray bucket
+    assert 'req.headers.get("cf-connecting-ip")' in fn_src
+    assert 'req.headers.get("x-forwarded-for")' not in fn_src
+    assert "IP_TARGET_THRESHOLDS" in fn_src
+    assert "IP_GLOBAL_THRESHOLDS" in fn_src
+
+    # Verify FastAPI IP helper ignores spoofed leftmost X-Forwarded-For and does not lock out another web user
+    app_main._web_ip_failures.clear()
+
+    def _make_req(headers: list[tuple[bytes, bytes]], host: str = "198.51.100.10") -> Request:
+        return Request({"type": "http", "method": "POST", "path": "/login", "headers": headers, "client": (host, 1234)})
+
+    req_spoofed = _make_req([(b"x-forwarded-for", b"1.2.3.4, 203.0.113.5")], host="198.51.100.10")
+    assert app_main._web_client_ip(req_spoofed) == "203.0.113.5"
+
+    async def fake_fail(name: str, payload: dict, access_token: str | None = None):
+        raise SupabaseError("Invalid login credentials.", 401, "गलत लॉग इन विवरण।")
+
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_fail)
+    c = TestClient(app)
+    for _ in range(8):
+        c.post("/login", data={"identifier": "victim@example.com", "credential": "wrongpass"}, headers={"cf-connecting-ip": "198.51.100.77"}, follow_redirects=False)
+
+    # Attacker's IP is now blocked on FastAPI without touching another web user's IP
+    assert app_main._check_web_ip_limit("198.51.100.77", "login:victim@example.com") > 0
+    assert app_main._check_web_ip_limit("198.51.100.88", "login:other@example.com") == 0
+
+
+def test_s03_s04_s05_s06_s07_r01_migrations_and_clients_hardened():
+    py_client = (BASE_DIR / "app" / "supabase_client.py").read_text(encoding="utf-8")
+    and_client = (BASE_DIR / "android_app" / "supabase_api.py").read_text(encoding="utf-8")
+    assert "x-upsert" not in py_client.lower()
+    assert "x-upsert" not in and_client.lower()
+
+    mig13 = (BASE_DIR / "supabase" / "migrations" / "0013_security_fixes.sql").read_text(encoding="utf-8")
+    mig14 = (BASE_DIR / "supabase" / "migrations" / "0014_owner_scope_ip_lockouts_audit.sql").read_text(encoding="utf-8")
+    fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
+
+    # S03: tenant_docs_self_update dropped
+    assert "drop policy if exists tenant_docs_self_update on storage.objects" in mig13.lower()
+    # K01 & K02 in 0013
+    assert "create or replace function public.guard_tenant_payment()" in mig13.lower()
+    assert "uq_payments_owner_txn" in mig13
+    # S04 & S05 in 0013
+    assert "create or replace function public.guard_tenant_columns()" in mig13.lower()
+    assert "create or replace function public.guard_tenant_insert()" in mig13.lower()
+    assert "create or replace function public.guard_approved_member()" in mig13.lower()
+    # R01: explicit schema/table/function grants
+    assert "grant select, insert, update, delete on public.owners, public.tenants, public.household_members" in mig13.lower()
+    assert "grant execute on function" in mig14.lower()
+    # S06 & S07 in 0014 & auth-pin
+    assert "create or replace function public.is_approved_active_owner()" in mig14.lower()
+    assert "owners_select_assigned_tenant" in mig14
+    assert "requireApprovedActiveOwner" in fn_src
+    assert 'app_metadata: { role: "tenant", owner_id: targetOwner.id }' in fn_src
+
+
+def test_s08_notification_update_only_is_read(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    mig13 = (BASE_DIR / "supabase" / "migrations" / "0013_security_fixes.sql").read_text(encoding="utf-8").lower()
+    mig15 = (BASE_DIR / "supabase" / "migrations" / "0015_email_only_and_guards.sql").read_text(encoding="utf-8").lower()
+    assert "revoke update on public.notifications from authenticated" in mig13
+    assert "grant update (is_read) on public.notifications to authenticated" in mig13
+    assert "create or replace function public.guard_notification_update()" in mig15
+    assert "notification_fields_locked" in mig15
+
+    updates = []
+
+    async def fake_update(table: str, access_token: str, filters: dict, data: dict, returning: bool = True):
+        updates.append((table, filters, data, returning))
+        return []
+
+    monkeypatch.setattr(app_main.db, "update", fake_update)
+
+    tenant_cookie = encode_signed_cookie({
+        "access_token": "tok_ten",
+        "refresh_token": "ref_ten",
+        "role": "tenant",
+        "user_id": "ten-u1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+    c = TestClient(app)
+    c.cookies.set(SESSION_COOKIE, tenant_cookie)
+    resp = c.post("/tenant/notifications/notif-1/read", follow_redirects=False)
+    assert resp.status_code == 303
+    assert updates == [("notifications", {"id": "eq.notif-1"}, {"is_read": True}, False)]
+
+
+def test_s09_logout_revokes_session_and_android_uses_secure_storage(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    called = {}
+
+    async def fake_sign_out(access_token: str):
+        called["token"] = access_token
+        return True
+
+    monkeypatch.setattr(app_main.db, "sign_out", fake_sign_out)
+
+    sess = encode_signed_cookie({
+        "access_token": "tok_to_revoke",
+        "refresh_token": "ref_1",
+        "role": "tenant",
+        "user_id": "t-1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, sess)
+    resp = client.post("/logout", follow_redirects=False)
+    assert resp.status_code == 303
+    assert called.get("token") == "tok_to_revoke"
+
+    # Android secure storage usage
+    ui_helpers = (BASE_DIR / "android_app" / "ui_helpers.py").read_text(encoding="utf-8")
+    main_and = (BASE_DIR / "android_app" / "main.py").read_text(encoding="utf-8")
+    pyproject_and = (BASE_DIR / "android_app" / "pyproject.toml").read_text(encoding="utf-8")
+    assert "flet-secure-storage" in pyproject_and
+    assert "SecureStorage" in main_and
+    assert 'await state.secure_storage.set("ks_refresh_token"' in ui_helpers
+    assert 'await state.secure_storage.remove("ks_refresh_token")' in ui_helpers
+
+
+def test_s10_jpeg_exif_stripping_and_ist_month():
+    import io
+    import sys
+    from PIL import Image
+    sys.path.insert(0, str(BASE_DIR / "android_app"))
+    try:
+        from validators import strip_jpeg_metadata, validate_doc_bytes, current_billing_month
+    finally:
+        sys.path.pop(0)
+
+    # Android packages Pillow so ImageOps.exif_transpose always runs on device
+    pyproject_and = (BASE_DIR / "android_app" / "pyproject.toml").read_text(encoding="utf-8")
+    assert "pillow>=" in pyproject_and
+
+    # Build an asymmetric 32x16 landscape image (left half red, right half blue)
+    # with EXIF Orientation=6 (90 deg CW rotation -> portrait 16x32 with top half red, bottom half blue)
+    src = Image.new("RGB", (32, 16), color=(0, 0, 255))
+    for x in range(16):
+        for y in range(16):
+            src.putpixel((x, y), (255, 0, 0))
+    exif = Image.Exif()
+    exif[274] = 6  # Orientation: Rotate 90 CW / 270 CCW transpose
+    exif[271] = "SecretPhoneBrand"  # Make
+    buf = io.BytesIO()
+    src.save(buf, format="JPEG", quality=95, exif=exif.tobytes())
+    base_jpg = buf.getvalue()
+    assert base_jpg.startswith(b"\xff\xd8")
+
+    com_payload = b"CameraModel:Secret"
+    com = b"\xff\xfe" + (len(com_payload) + 2).to_bytes(2, "big") + com_payload
+    raw_jpg = base_jpg[:2] + com + base_jpg[2:]
+
+    stripped_only = strip_jpeg_metadata(raw_jpg)
+    assert b"SecretPhoneBrand" not in stripped_only
+    assert b"CameraModel:Secret" not in stripped_only
+
+    cleaned, ctype, ext = validate_doc_bytes(raw_jpg, "aadhaar.jpg")
+    assert ctype == "image/jpeg"
+    assert ext == "jpg"
+    assert b"SecretPhoneBrand" not in cleaned
+    assert b"CameraModel:Secret" not in cleaned
+    assert cleaned.startswith(b"\xff\xd8")
+    with Image.open(io.BytesIO(cleaned)) as rot_and:
+        assert rot_and.size == (16, 32)
+        assert not rot_and.getexif()
+        top_px = rot_and.getpixel((8, 4))
+        bot_px = rot_and.getpixel((8, 24))
+        assert top_px[0] > 200 and top_px[2] < 50
+        assert bot_px[2] > 200 and bot_px[0] < 50
+
+    # Non-JPEG (e.g. PNG) still rejected cleanly
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        validate_doc_bytes(b"\x89PNG\r\n\x1a\n1234", "id.png")
+
+    # Also verify web processor rotates EXIF orientation before stripping EXIF + COM segments
+    from app.image_utils import process_id_upload
+    web_cleaned, w_ct, w_ext = process_id_upload(raw_jpg, "image/jpeg", "aadhaar.jpg")
+    assert w_ct == "image/jpeg" and w_ext == "jpg"
+    assert b"SecretPhoneBrand" not in web_cleaned
+    assert b"CameraModel:Secret" not in web_cleaned
+    with Image.open(io.BytesIO(web_cleaned)) as rot_web:
+        assert rot_web.size == (16, 32)
+        assert not rot_web.getexif()
+
+    # IST billing month format check
+    bm = current_billing_month()
+    assert len(bm) == 7 and bm[4] == "-"
+
+
+def test_s12_open_redirect_and_callback_next_sanitization():
+    from app.main import safe_local_redirect
+
+    assert safe_local_redirect("/owner") == "/owner"
+    assert safe_local_redirect("/tenant?tab=payments") == "/tenant?tab=payments"
+    assert safe_local_redirect("//evil.com/phish") == "/"
+    assert safe_local_redirect("https://evil.com/phish") == "/"
+    assert safe_local_redirect("javascript:alert(1)") == "/"
+    assert safe_local_redirect("/\\evil.com") == "/"
+    assert safe_local_redirect("/admin/login", allowed_prefixes=("/owner", "/tenant")) == "/"
+
+    client = TestClient(app)
+    r_lang = client.get(
+        "/set-lang?lang=hi&next=https://evil.example/steal",
+        headers={"Referer": "https://evil.example/steal"},
+        follow_redirects=False,
+    )
+    assert r_lang.status_code == 303
+    assert r_lang.headers["location"] == "/"
+
+
+def test_s14_admin_impersonate_short_session_and_audit_param(monkeypatch):
+    import time
+    from app import main as app_main
+    from app.dependencies import ADMIN_BACKUP_COOKIE, SESSION_COOKIE, decode_signed_cookie, encode_signed_cookie
+
+    captured = {}
+
+    async def fake_invoke(name: str, payload: dict, access_token: str | None = None):
+        captured["payload"] = payload
+        return {
+            "session": {
+                "access_token": "imp_tok",
+                "refresh_token": "imp_ref",
+                "expires_at": int(time.time()) + 1800,
+                "user": {"id": "owner-uid-1", "email": "owner@example.com"},
+            },
+            "role": "owner",
+            "label": "Ramesh Patel",
+            "user_id": "owner-uid-1",
+            "email": "owner@example.com",
+            "email_verified": True,
+        }
+
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke)
+
+    admin_cookie = encode_signed_cookie({
+        "access_token": "tok_admin",
+        "refresh_token": "ref_admin",
+        "role": "admin",
+        "user_id": "admin-1",
+        "email": "admin@kirayasetu.in",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, admin_cookie)
+    resp = client.post(
+        "/admin/impersonate",
+        data={"target_role": "owner", "target_id": "own-1", "reason": "Debug tenant view"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/owner"
+    assert captured["payload"]["reason"] == "Debug tenant view"
+
+    imp_session = decode_signed_cookie(resp.cookies.get(SESSION_COOKIE, ""))
+    assert imp_session is not None
+    assert imp_session["role"] == "owner"
+    assert imp_session["expires_at"] <= int(time.time()) + 1805
+
+    backup = decode_signed_cookie(resp.cookies.get(ADMIN_BACKUP_COOKIE, ""))
+    assert backup is not None
+    assert backup["role"] == "admin" if "role" in backup else backup["user_id"] == "admin-1"
+    assert backup["impersonated_until"] <= int(time.time()) + 1805
+
+    # Stop impersonating restores admin session cleanly
+    client.cookies.set(SESSION_COOKIE, resp.cookies.get(SESSION_COOKIE, ""))
+    client.cookies.set(ADMIN_BACKUP_COOKIE, resp.cookies.get(ADMIN_BACKUP_COOKIE, ""))
+    r_stop = client.post("/admin/stop-impersonate", follow_redirects=False)
+    assert r_stop.status_code == 303
+    assert r_stop.headers["location"] == "/admin"
+    restored = decode_signed_cookie(r_stop.cookies.get(SESSION_COOKIE, ""))
+    assert restored is not None
+    assert restored["role"] == "admin"
+
+
+def test_k01_k02_all_payments_pending_and_bilingual_db_error_mapping(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+    from app.supabase_client import SupabaseError, map_db_error_message
+
+    # Verify DB error mapping returns clear EN + HI messages
+    msg_en, msg_hi = map_db_error_message(
+        'duplicate key value violates unique constraint "uq_payments_owner_txn"'
+    )
+    assert "transaction id" in msg_en.lower()
+    assert "ट्रांज़ैक्शन" in msg_hi
+
+    msg_en2, msg_hi2 = map_db_error_message("PAYMENT_EDIT_WINDOW_EXPIRED: 18 minutes ended")
+    assert "18-minute" in msg_en2.lower()
+    assert "18 मिनट" in msg_hi2
+
+    msg_en3, msg_hi3 = map_db_error_message('new row violates row-level security policy for table "payments"')
+    assert "permission denied" in msg_en3.lower()
+    assert "अनुमति नहीं" in msg_hi3
+
+    # Ensure UI, i18n & README no longer state only cash is pending
+    from app.i18n import t as app_t
+    assert "Cash payments remain pending" not in app_t("cash_approval_hint", "en")
+    assert "All tenant-logged payments" in app_t("cash_approval_hint", "en")
+    assert "किरायेदार द्वारा दर्ज सभी भुगतान" in app_t("cash_approval_hint", "hi")
+    readme = (BASE_DIR / "README.md").read_text(encoding="utf-8")
+    assert "Cash payments remain pending" not in readme
+    assert "All tenant-logged payments" in readme
+    assert "pending until Owner approval" in readme
+    ten_pay_tpl = (BASE_DIR / "templates" / "tenant" / "payments.html").read_text(encoding="utf-8")
+    assert "cash_approval_hint" in ten_pay_tpl
+
+    # Mock tenant session logging a UPI payment -> duplicate txn error mapped cleanly
+    tenant_cookie = encode_signed_cookie({
+        "access_token": "tok_ten",
+        "refresh_token": "ref_ten",
+        "role": "tenant",
+        "user_id": "ten-u1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "tenants":
+            row = {"id": "ten-1", "owner_id": "own-1", "full_name": "Raju", "user_id": "ten-u1", "monthly_rent": 5000}
+            return row if single else [row]
+        if table == "owners":
+            row = {"id": "own-1", "full_name": "Patel", "property_name": "Patel Niwas"}
+            return row if single else [row]
+        return None if single else []
+
+    async def fake_upload(bucket: str, path: str, access_token: str, data: bytes, content_type: str):
+        return path
+
+    async def fake_insert(table: str, access_token: str, data: dict):
+        if data.get("transaction_id") == "DUP999":
+            raise SupabaseError(
+                "This Transaction ID has already been logged for this property.",
+                409,
+                "यह ट्रांज़ैक्शन आईडी इस प्रॉपर्टी के लिए पहले ही दर्ज की जा चुकी है।",
+            )
+        # Client relies on DB trigger guard_tenant_payment to keep approval_status pending
+        assert data.get("approval_status", "pending") == "pending"
+        return [{"id": "pay-1", **data}]
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "upload_file", fake_upload)
+    monkeypatch.setattr(app_main.db, "insert", fake_insert)
+
+    from app.dependencies import FLASH_COOKIE, decode_signed_cookie as _dec_flash
+
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, tenant_cookie)
+
+    r_ok = client.post(
+        "/tenant/payments",
+        data={
+            "billing_month": "2026-12",
+            "amount_paid": "5000",
+            "payment_method": "cash",
+        },
+        follow_redirects=False,
+    )
+    assert r_ok.status_code == 303
+    assert r_ok.headers["location"] == "/tenant/payments"
+    ok_flash = _dec_flash(r_ok.cookies.get(FLASH_COOKIE, ""))
+    assert ok_flash and ok_flash["kind"] == "success"
+    assert "Pending Owner approval" in ok_flash["en"]
+
+    r_dup = client.post(
+        "/tenant/payments",
+        data={
+            "billing_month": "2026-12",
+            "amount_paid": "5000",
+            "payment_method": "upi",
+            "transaction_id": "DUP999",
+        },
+        files={"screenshot_file": ("receipt.pdf", b"%PDF-1.4\ntest", "application/pdf")},
+        follow_redirects=False,
+    )
+    assert r_dup.status_code == 303
+    dup_flash = _dec_flash(r_dup.cookies.get(FLASH_COOKIE, ""))
+    assert dup_flash and dup_flash["kind"] == "error"
+    assert "Transaction ID" in dup_flash["en"]
+    assert "ट्रांज़ैक्शन" in dup_flash["hi"]
+
+
+def test_owner_and_admin_all_screen_actions_work_and_enforced(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    rpc_calls = []
+
+    async def fake_rpc(fn_name: str, access_token: str, params: dict):
+        rpc_calls.append((fn_name, params))
+        return {"id": "ok-1", "status": "ok"}
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "owners":
+            row = {"id": "own-1", "user_id": "owner-u1", "full_name": "Patel", "property_name": "Patel Niwas", "approval_status": "approved", "lifecycle_status": "active", "is_active": True}
+            return row if single else [row]
+        if table == "tenants":
+            row = {"id": "ten-1", "owner_id": "own-1", "full_name": "Sohan", "lifecycle_status": "active", "approval_status": "approved", "monthly_rent": 8000}
+            return row if single else [row]
+        return None if single else []
+
+    async def fake_insert(table: str, data: dict, access_token: str | None = None):
+        return [{"id": "row-1", **data}]
+
+    async def fake_update(table: str, access_token: str, filters: dict, data: dict):
+        return [{"id": "row-1", **data}]
+
+    async def fake_invoke(name: str, payload: dict, access_token: str | None = None):
+        rpc_calls.append(("fn:" + payload.get("action", ""), payload))
+        return {"id": "created-1", "ok": True}
+
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "insert", fake_insert)
+    monkeypatch.setattr(app_main.db, "update", fake_update)
+    monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke)
+
+    # Owner actions
+    owner_cookie = encode_signed_cookie({
+        "access_token": "tok_own",
+        "refresh_token": "ref_own",
+        "role": "owner",
+        "user_id": "owner-u1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+    c_own = TestClient(app)
+    c_own.cookies.set(SESSION_COOKIE, owner_cookie)
+
+    assert c_own.post("/owner/tenants/ten-1/review", data={"decision": "approve", "note": "OK"}, follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/tenants/ten-1/rent", data={"new_rent": "9000", "reason": "Annual"}, follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/payments/pay-1/review", data={"decision": "approve", "note": "Received"}, follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/members/mem-1/review", data={"decision": "approve", "note": "Added"}, follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/tenants/ten-1/vacate", data={"vacate_date": "2027-01-31", "note": "Leaving"}, follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/tenants/ten-1/confirm-vacate", follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/tenants/ten-1/delete", follow_redirects=False).status_code == 303
+    assert c_own.post("/owner/tenants/ten-1/provision-login", data={"email": "sohan@example.com", "password": "SohanPass!1"}, follow_redirects=False).status_code == 303
+    assert c_own.post("/change-password", data={"current_password": "OldPassword1", "new_password": "NewPassword!9"}, follow_redirects=False).status_code == 303
+
+    # Owner can also create a tenant WITHOUT any login email (owner-managed tenant)
+    r_no_login = c_own.post(
+        "/owner/tenants/new",
+        data={
+            "entry_mode": "owner",
+            "full_name": "Kishan NoLogin",
+            "room_number": "12",
+            "phone": "9811112222",
+            "hometown": "Gaya",
+            "last_location": "Patna",
+            "aadhaar_number": "123456789012",
+            "emergency_contact_name": "Mohan",
+            "emergency_contact_phone": "9811113333",
+            "monthly_rent": "6000",
+            "rent_due_day": "5",
+            "coresidents_count": "0",
+        },
+        follow_redirects=False,
+    )
+    assert r_no_login.status_code == 303
+    assert not any(c[0] == "fn:owner_provision_tenant_login" for c in rpc_calls)
+
+    # Admin actions (review owner/tenant, delete/restore, unlock)
+    admin_cookie = encode_signed_cookie({
+        "access_token": "tok_adm",
+        "refresh_token": "ref_adm",
+        "role": "admin",
+        "user_id": "admin-1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+    c_adm = TestClient(app)
+    c_adm.cookies.set(SESSION_COOKIE, admin_cookie)
+
+    assert c_adm.post("/admin/owners/own-1/review", data={"decision": "approve", "note": "Valid"}, follow_redirects=False).status_code == 303
+    assert c_adm.post("/admin/tenants/ten-1/review", data={"decision": "reject", "note": "Bad ID"}, follow_redirects=False).status_code == 303
+    assert c_adm.post("/admin/tenants/ten-1/restore", follow_redirects=False).status_code == 303
+    assert c_adm.post("/admin/tenants/ten-1/delete", follow_redirects=False).status_code == 303
+    assert c_adm.post("/admin/lockouts/unlock", data={"identifier": "user:u1"}, follow_redirects=False).status_code == 303
+
+    called_fns = {c[0] for c in rpc_calls}
+    for expected in (
+        "owner_review_tenant",
+        "owner_update_rent",
+        "owner_review_payment",
+        "owner_review_member",
+        "set_vacate_notice",
+        "fn:owner_confirm_vacate",
+        "fn:owner_delete_tenant",
+        "fn:owner_provision_tenant_email_login",
+        "fn:change_password",
+        "admin_review_owner",
+        "admin_restore_tenant",
+        "fn:admin_delete_tenant",
+        "fn:admin_unlock_account",
+    ):
+        assert expected in called_fns
+
+
+def test_r08_ci_workflow_exists_and_deps_upgraded():
+    from importlib.metadata import version as pkg_version
+    req = (BASE_DIR / "requirements.txt").read_text(encoding="utf-8")
+    versions = {}
+    for line in req.splitlines():
+        line = line.strip()
+        if "==" in line:
+            pkg, ver = line.split("==", 1)
+            versions[pkg.lower()] = tuple(int(x) for x in ver.split(".")[:3])
+    assert versions["fastapi"] >= (0, 135, 0)
+    star_ver = tuple(int(x) for x in pkg_version("starlette").split(".")[:3])
+    assert star_ver >= (1, 0, 0)
+    assert versions["python-multipart"] >= (0, 0, 22)
+    assert versions["pillow"] >= (12, 1, 1)
+
+    ci_file = BASE_DIR / ".github" / "workflows" / "ci.yml"
+    assert ci_file.exists()
+    ci_txt = ci_file.read_text(encoding="utf-8")
+    assert "pytest" in ci_txt
+    assert "pip-audit" in ci_txt
+    assert "postgres:16" in ci_txt

@@ -292,7 +292,8 @@ async def _render_admin_owner_form(state: AppState, owner: Optional[Dict[str, An
         ],
         expand=True,
     )
-    pin_f = int_field("4-digit PIN (Optional on Edit)" if is_edit else "4-digit PIN *", max_length=4, password=True)
+    email_f = text_field("Owner Email (Optional on Edit)" if is_edit else "Owner Email *", value=str(owner.get("email") or "") if owner else "", keyboard_type=ft.KeyboardType.EMAIL)
+    pwd_f = text_field("Password (Optional, min 8 chars)", password=True)
     save_btn = ft.FilledButton(content="Save Owner", bgcolor=BLUE, color="#FFFFFF")
     body = scroll_col([])
 
@@ -303,13 +304,14 @@ async def _render_admin_owner_form(state: AppState, owner: Optional[Dict[str, An
             FieldRule("ao_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit phone.", "10 अंकों का नंबर डालें।"),
         ]
         if not is_edit:
-            rules.append(FieldRule("ao_pin", pin_f, lambda: len((pin_f.value or "").strip()) == 4, "Enter 4-digit PIN.", "4 अंकों का पिन डालें।"))
+            rules.append(FieldRule("ao_email", email_f, lambda: "@" in (email_f.value or "") and "." in (email_f.value or "").split("@")[-1], "Enter valid Email ID.", "सही ईमेल डालें।"))
         else:
-            rules.append(FieldRule("ao_pin", pin_f, lambda: not (pin_f.value or "").strip() or len((pin_f.value or "").strip()) == 4, "PIN must be 4 digits.", "पिन 4 अंकों का होना चाहिए।"))
+            rules.append(FieldRule("ao_email", email_f, lambda: not (email_f.value or "").strip() or ("@" in (email_f.value or "") and "." in (email_f.value or "").split("@")[-1]), "Enter valid Email ID.", "सही ईमेल डालें।"))
+        rules.append(FieldRule("ao_pwd", pwd_f, lambda: not (pwd_f.value or "") or len(pwd_f.value or "") >= 8, "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षर का होना चाहिए।"))
         return rules
 
     v = FormValidator(state, body, save_btn, BLUE, get_rules)
-    v.bind(name_f, prop_f, phone_f, pin_f)
+    v.bind(name_f, prop_f, phone_f, email_f, pwd_f)
     v.refresh(update_page=False)
 
     async def save(_e: ft.ControlEvent) -> None:
@@ -322,8 +324,9 @@ async def _render_admin_owner_form(state: AppState, owner: Optional[Dict[str, An
                 "property_name": prop_f.value.strip(),
                 "property_address": (addr_f.value or "").strip(),
                 "phone": normalize_phone(phone_f.value or ""),
+                "email": (email_f.value or "").strip().lower(),
                 "approval_status": status_dd.value or "approved",
-                "pin": (pin_f.value or "").strip(),
+                "password": pwd_f.value or "",
             }
             if is_edit and owner:
                 payload["owner_id"] = owner["id"]
@@ -341,7 +344,7 @@ async def _render_admin_owner_form(state: AppState, owner: Optional[Dict[str, An
         state.extra.pop("admin_subview", None)
         await render_admin_screen(state, from_bg=True)
 
-    body.controls = [card([ft.Text("Edit Owner" if is_edit else "Create Owner", size=18, weight=ft.FontWeight.BOLD, color=NAVY), name_f, prop_f, addr_f, phone_f, status_dd, pin_f, save_btn])]
+    body.controls = [card([ft.Text("Edit Owner" if is_edit else "Create Owner", size=18, weight=ft.FontWeight.BOLD, color=NAVY), name_f, prop_f, addr_f, phone_f, email_f, status_dd, pwd_f, save_btn])]
     mount_screen(state, make_appbar(state, "Owner Profile" if is_edit else "Create Owner", back_cb=go_back), body)
 
 
@@ -375,7 +378,8 @@ async def _render_admin_tenant_form(
         options=[ft.DropdownOption(key="approved", text="Approved"), ft.DropdownOption(key="pending", text="Pending"), ft.DropdownOption(key="rejected", text="Rejected")],
         expand=True,
     )
-    pin_f = int_field("New 4-digit PIN (Optional)", max_length=4, password=True)
+    email_f = text_field("Login Email (Optional)", value=str(tenant.get("email") or "") if tenant else "", keyboard_type=ft.KeyboardType.EMAIL)
+    pwd_f = text_field("New Password (Optional, min 8 chars)", password=True)
     save_btn = ft.FilledButton(content="Save Tenant", bgcolor=GREEN, color="#FFFFFF")
     body = scroll_col([])
 
@@ -390,14 +394,15 @@ async def _render_admin_tenant_form(
             FieldRule("at_em_p", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency phone.", "आपातकालीन 10 अंकों का नंबर डालें।"),
             FieldRule("at_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent.", "मासिक किराया दर्ज करें।"),
             FieldRule("at_due", due_f, lambda: (due_f.value or "").strip().isdigit() and 1 <= int((due_f.value or "").strip()) <= 28, "Due day 1-28.", "तारीख 1-28 रखें।"),
-            FieldRule("at_pin", pin_f, lambda: not (pin_f.value or "").strip() or (len((pin_f.value or "").strip()) == 4 and len(normalize_phone(phone_f.value or "")) == 10), "4-digit PIN also needs 10-digit mobile.", "पिन के लिए 10 अंकों का मोबाइल भी लिखें।"),
+            FieldRule("at_email", email_f, lambda: not (email_f.value or "").strip() or "@" in (email_f.value or ""), "Enter valid Email ID.", "सही ईमेल डालें।"),
+            FieldRule("at_pwd", pwd_f, lambda: not (pwd_f.value or "") or (len(pwd_f.value or "") >= 8 and bool((email_f.value or "").strip())), "Password must be min 8 chars with Email ID.", "पासवर्ड के लिए ईमेल और कम से कम 8 अक्षर लिखें।"),
         ]
         if not is_edit:
             rules.insert(0, FieldRule("at_ow", owner_dd, lambda: bool(owner_dd.value), "Select Owner.", "मालिक चुनें।"))
         return rules
 
     v = FormValidator(state, body, save_btn, GREEN, get_rules)
-    v.bind(owner_dd, name_f, phone_f, home_f, last_f, aad_f, em_name_f, em_phone_f, rent_f, due_f, pin_f)
+    v.bind(owner_dd, name_f, phone_f, email_f, home_f, last_f, aad_f, em_name_f, em_phone_f, rent_f, due_f, pwd_f)
     v.refresh(update_page=False)
 
     async def save(_e: ft.ControlEvent) -> None:
@@ -409,6 +414,7 @@ async def _render_admin_tenant_form(
                 "full_name": name_f.value.strip(),
                 "room_number": (room_f.value or "").strip(),
                 "phone": normalize_phone(phone_f.value or "") if (phone_f.value or "").strip() else "",
+                "email": (email_f.value or "").strip().lower(),
                 "hometown": home_f.value.strip(),
                 "last_location": last_f.value.strip(),
                 "aadhaar_number": "".join(c for c in (aad_f.value or "") if c.isdigit()),
@@ -418,7 +424,7 @@ async def _render_admin_tenant_form(
                 "monthly_rent": parse_whole_number(rent_f.value or "0", "Monthly rent", minimum=0),
                 "rent_due_day": parse_whole_number(due_f.value or "1", "Due day", minimum=1, maximum=28),
                 "approval_status": status_dd.value or "approved",
-                "pin": (pin_f.value or "").strip(),
+                "password": pwd_f.value or "",
             }
             if is_edit and tenant:
                 payload["tenant_id"] = tenant["id"]
@@ -441,7 +447,7 @@ async def _render_admin_tenant_form(
     form_items: List[ft.Control] = [ft.Text("Edit Tenant" if is_edit else "Create Tenant", size=18, weight=ft.FontWeight.BOLD, color=NAVY)]
     if not is_edit:
         form_items.append(owner_dd)
-    form_items.extend([name_f, room_f, phone_f, home_f, last_f, aad_f, em_name_f, em_rel_f, em_phone_f, rent_f, due_f, status_dd, pin_f, save_btn])
+    form_items.extend([name_f, room_f, phone_f, email_f, home_f, last_f, aad_f, em_name_f, em_rel_f, em_phone_f, rent_f, due_f, status_dd, pwd_f, save_btn])
     items: List[ft.Control] = [card(form_items)]
     if is_edit and members:
         items.append(card([ft.Text(f"Co-Residents ({len(members)})", weight=ft.FontWeight.BOLD), *[ft.Text(f"• {m['full_name']} ({m.get('relation','')})", size=12) for m in members]]))
@@ -836,7 +842,7 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
         if not pend_m:
             controls.append(card([ft.Text("No pending co-resident requests.", color=MUTED)]))
 
-        controls.append(ft.Text(f"Pending Cash Payments ({len(pend_c)})", weight=ft.FontWeight.BOLD, size=15, color=NAVY))
+        controls.append(ft.Text(f"Pending Payment Approvals ({len(pend_c)})", weight=ft.FontWeight.BOLD, size=15, color=NAVY))
         for p in pend_c:
             t_row = t_map.get(p["tenant_id"], {})
             ow = owner_map.get(p["owner_id"], {})
@@ -846,22 +852,26 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                         if row["id"] == pid:
                             row["approval_status"] = "approved" if dec == "approve" else "rejected"
                 _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""}), "Payment reviewed! Syncing...")
+            p_actions: List[ft.Control] = [
+                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")),
+                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject")),
+            ]
+            if p.get("screenshot_path"):
+                p_actions.append(ft.OutlinedButton(content="Receipt", on_click=lambda _e, path=p["screenshot_path"]: state.page.run_task(open_doc_url, state, path)))
+            p_meta = f"Owner: {ow.get('full_name','-')} ({ow.get('owner_code','-')}) • {p.get('payment_method','cash')} • {p.get('payment_date','')}"
+            if p.get("transaction_id"):
+                p_meta += f" • Txn: {p['transaction_id']}"
             controls.append(
                 card(
                     [
                         wrap_row([ft.Text(f"₹{format_inr(p['amount_paid'])} • {t_row.get('full_name','-')} ({p['billing_month']})", weight=ft.FontWeight.BOLD, size=15), status_badge("pending")]),
-                        ft.Text(f"Owner: {ow.get('full_name','-')} ({ow.get('owner_code','-')}) • {p.get('payment_date','')}", size=12, color=MUTED),
-                        wrap_row(
-                            [
-                                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")),
-                                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject")),
-                            ]
-                        ),
+                        ft.Text(p_meta, size=12, color=MUTED),
+                        wrap_row(p_actions),
                     ]
                 )
             )
         if not pend_c:
-            controls.append(card([ft.Text("No pending cash payments.", color=MUTED)]))
+            controls.append(card([ft.Text("No pending payments.", color=MUTED)]))
 
     elif state.admin_tab == 3:
         controls.append(card([ft.Text("Non-Active Owners & linked tenants. Restore or permanently delete all linked data.", size=13, color=MUTED)]))

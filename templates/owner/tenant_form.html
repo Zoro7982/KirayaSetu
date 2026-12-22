@@ -48,9 +48,10 @@
       </div>
       {% if not tenant %}
       <div class="form-group">
-        <label for="login_pin">{{ t('set_login_pin_optional') }}</label>
-        <input id="login_pin" name="login_pin" type="tel" inputmode="numeric" maxlength="4" placeholder="e.g. 1234">
-        <div class="help-text">{{ 'मोबाइल + 4-अंक पिन देने पर वे लॉग इन कर पाएँगे।' if lang == 'hi' else 'Allows tenant/family to login on phone if mobile is entered.' }}</div>
+        <label for="login_email">{{ t('set_login_pin_optional') }}</label>
+        <input id="login_email" name="login_email" type="email" placeholder="Optional tenant@example.com" style="margin-bottom:6px;">
+        <input id="login_password" name="login_password" type="password" minlength="8" placeholder="{{ 'कम से कम 8 अक्षरों का पासवर्ड' if lang == 'hi' else 'Optional min 8-char password' }}">
+        <div class="help-text">{{ 'ईमेल और पासवर्ड डालने पर किरायेदार लॉग इन कर पाएँगे; बिना लॉग इन के आप सारा रिकॉर्ड खुद संभाल सकते हैं।' if lang == 'hi' else 'Leave blank to manage tenant without login, or enter Email + Password (8+ chars).' }}</div>
       </div>
       {% else %}
       <div class="form-group">

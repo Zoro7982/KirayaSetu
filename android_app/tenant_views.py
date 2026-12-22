@@ -502,7 +502,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                         ]
                     ),
                     ft.Text(f"{t('monthly_rent', lang)}: ₹{format_inr(tenant.get('monthly_rent'))}  •  Paid ({month}): ₹{format_inr(paid_this_month)}", size=14, weight=ft.FontWeight.W_600, color=GREEN),
-                    ft.Text(f"Pending Cash Approval: ₹{format_inr(pending_cash)}", size=12, color=AMBER) if pending_cash > 0 else ft.Container(height=0),
+                    ft.Text(f"Pending Owner Approval: ₹{format_inr(pending_cash)}", size=12, color=AMBER) if pending_cash > 0 else ft.Container(height=0),
                     ft.Divider(height=8),
                     ft.Text(f"{t('hometown', lang)}: {tenant.get('hometown', '-')}", size=13),
                     ft.Text(f"{t('last_location', lang)}: {tenant.get('last_location', '-')}", size=13),
@@ -703,7 +703,14 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             spacing=8,
             controls=[pm_txn, pm_box],
         )
-        cash_hint = ft.Text("Cash payments stay pending until Owner approval.", size=12, color=AMBER, visible=True)
+        cash_hint = ft.Text(
+            "सभी भुगतान (नकद, यूपीआई, बैंक) मालिक की मंज़ूरी तक लंबित रहते हैं।"
+            if lang == "hi"
+            else "All payments (Cash, UPI, Bank) stay pending until Owner approval.",
+            size=12,
+            color=AMBER,
+            visible=True,
+        )
         pm_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
 
         def pm_rules() -> List[FieldRule]:
@@ -726,7 +733,6 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
         def on_mode_change(e: ft.ControlEvent) -> None:
             is_cash = pm_mode.value == "cash"
             non_cash_box.visible = not is_cash
-            cash_hint.visible = is_cash
             pm_v.refresh()
 
         pm_mode.on_select = on_mode_change
@@ -762,7 +768,12 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                         "logged_by_role": "tenant",
                     },
                 )
-                show_snack(state, "Payment logged! Editable for 18 minutes.")
+                show_snack(
+                    state,
+                    "भुगतान दर्ज हो गया (मालिक की मंज़ूरी बाकी)! 18 मिनट तक सुधार कर सकते हैं।"
+                    if lang == "hi"
+                    else "Payment logged (Pending Owner approval)! Editable for 18 minutes.",
+                )
                 await render_tenant_screen(state)
             except Exception as exc:
                 show_api_error(state, exc)

@@ -33,7 +33,7 @@ from validators import normalize_phone
 
 def _is_valid_email(val: str) -> bool:
     s = val.strip().lower()
-    return "@" in s and "." in s.split("@")[-1] and not s.endswith("@kirayasetu.in")
+    return "@" in s and "." in s.split("@")[-1]
 
 
 async def _fetch_public_owners(state: AppState) -> List[Dict[str, Any]]:
@@ -158,9 +158,11 @@ async def _start_google_oauth_flow(
     state: AppState,
     on_success_payload: Callable[[Dict[str, Any]], Awaitable[None]],
     link_old: bool = False,
+    mode: str = "login",
 ) -> None:
     hid = uuid.uuid4().hex
-    url = f"{load_web_url()}/auth/google?client=android&handoff={hid}"
+    q_mode = "&mode=admin_setup" if mode == "admin_setup" else ("&mode=link_old" if link_old else "")
+    url = f"{load_web_url()}/auth/google?client=android&handoff={hid}{q_mode}"
     try:
         await state.url_launcher.launch_url(url)
     except Exception as exc:
@@ -222,8 +224,9 @@ async def open_hidden_admin_dialog(state: AppState) -> None:
         pass
 
     name_f = text_field("Admin Name" if state.lang == "en" else "एडमिन नाम")
-    ident_f = text_field(t("email_or_mobile", state.lang) if admin_exists else t("mobile", state.lang))
-    cred_f = text_field(t("password_or_pin", state.lang) if admin_exists else t("pin", state.lang), password=True)
+    phone_f = int_field(t("mobile", state.lang), max_length=10)
+    ident_f = text_field(t("email_addr", state.lang))
+    cred_f = text_field("Password (min 8 chars)" if (not admin_exists and state.lang == "en") else ("पासवर्ड (कम से कम 8 अक्षर)" if not admin_exists else ("Password" if state.lang == "en" else "पासवर्ड")), password=True)
     status_txt = ft.Text("", size=12, color=MUTED)
     enter_btn = ft.FilledButton(content="Enter", bgcolor=NAVY, color="#FFFFFF")
     closed = {"flag": False}
@@ -251,8 +254,64 @@ async def open_hidden_admin_dialog(state: AppState) -> None:
 
     fields: List[ft.Control] = []
     if not admin_exists:
-        fields.append(ft.Text("First-time Admin setup", size=13, color=MUTED))
-        fields.append(name_f)
+        async def setup_admin_google(_e: ft.ControlEvent) -> None:
+            async def on_admin_google(payload: Dict[str, Any]) -> None:
+                sess = payload.get("session") or {}
+                tok = str(sess.get("access_token") or "")
+                if not tok:
+                    show_snack(state, "Google Sign-In did not return a session.", is_error=True)
+                    return
+                if payload.get("status") == "authenticated" and payload.get("role") == "admin":
+                    await save_session(state, sess, "admin", email=str(payload.get("email") or ""), email_verified=True)
+                    if state.render_fn:
+                        await state.render_fn()
+                    return
+                g_name = text_field("Admin Name *", value=str(payload.get("full_name") or ""))
+                g_phone = int_field(t("mobile", state.lang) + " *", max_length=10)
+                g_err = ft.Text("", size=12, color=RED)
+
+                async def save_g_admin(_ev: ft.ControlEvent) -> None:
+                    p = normalize_phone(g_phone.value or "")
+                    if not (g_name.value or "").strip() or len(p) != 10:
+                        g_err.value = "Enter Admin Name and 10-digit mobile."
+                        state.page.update()
+                        return
+                    try:
+                        out = await state.api.invoke(
+                            "auth-pin",
+                            {
+                                "action": "register_admin_oauth",
+                                "access_token": tok,
+                                "full_name": (g_name.value or "").strip(),
+                                "phone": p,
+                                "preferred_language": state.lang,
+                            },
+                        )
+                        state.page.pop_dialog()
+                        await save_session(state, out.get("session") or sess, "admin", email=str(out.get("email") or payload.get("email") or ""), email_verified=True)
+                        if state.render_fn:
+                            await state.render_fn()
+                    except Exception as ex:
+                        g_err.value = str(ex)
+                        state.page.update()
+
+                state.page.show_dialog(
+                    ft.AlertDialog(
+                        modal=True,
+                        title=ft.Text("Complete Admin Google Setup", weight=ft.FontWeight.BOLD),
+                        content=ft.Column(controls=[g_name, g_phone, g_err], tight=True, spacing=8),
+                        actions=[ft.OutlinedButton(content="Cancel", on_click=lambda _: state.page.pop_dialog()), ft.FilledButton(content="Save Admin", bgcolor=NAVY, color="#FFFFFF", on_click=save_g_admin)],
+                    )
+                )
+
+            closed["flag"] = True
+            state.page.pop_dialog()
+            await _start_google_oauth_flow(state, on_admin_google, mode="admin_setup")
+
+        fields.append(ft.Text("First-time Admin setup (Google or Email + Password)", size=13, color=MUTED))
+        fields.append(ft.OutlinedButton(content=t("continue_google", state.lang), on_click=lambda e: state.page.run_task(setup_admin_google, e)))
+        fields.append(ft.Text("— OR —", size=11, color=MUTED))
+        fields.extend([name_f, phone_f])
     fields.extend([ident_f, cred_f, status_txt])
 
     async def submit_admin(_e: ft.ControlEvent) -> None:
@@ -270,14 +329,15 @@ async def open_hidden_admin_dialog(state: AppState) -> None:
                     {"action": "login", "identifier": ident, "credential": cred, "expected_role": "admin"},
                 )
                 if out.get("role") != "admin":
-                    status_txt.value = "Only Admin accounts can sign in here."
+                    status_txt.value = "Invalid login credentials."
                     status_txt.color = RED
                     state.page.update()
                     return
             else:
-                p = normalize_phone(ident)
-                if not (name_f.value or "").strip() or len(p) != 10 or len(cred) != 4:
-                    status_txt.value = "Enter Admin Name, 10-digit mobile and 4-digit PIN."
+                p = normalize_phone(phone_f.value or "")
+                em = ident.lower()
+                if not (name_f.value or "").strip() or len(p) != 10 or not _is_valid_email(em) or len(cred) < 8:
+                    status_txt.value = "Enter Admin Name, 10-digit mobile, Email ID, and Password (min 8 chars)."
                     status_txt.color = RED
                     state.page.update()
                     return
@@ -287,7 +347,8 @@ async def open_hidden_admin_dialog(state: AppState) -> None:
                         "action": "register_admin",
                         "full_name": (name_f.value or "").strip(),
                         "phone": p,
-                        "pin": cred,
+                        "email": em,
+                        "password": cred,
                         "preferred_language": state.lang,
                     },
                 )
@@ -364,10 +425,7 @@ async def render_login_screen(
     screen_active = {"flag": True}
 
     def _valid_ident() -> bool:
-        val = (ident_f.value or "").strip()
-        if "@" in val:
-            return "." in val.split("@")[-1]
-        return len(normalize_phone(val)) == 10
+        return _is_valid_email(ident_f.value or "")
 
     validator = FormValidator(
         state,
@@ -375,8 +433,8 @@ async def render_login_screen(
         login_btn,
         BLUE,
         lambda: [
-            FieldRule("login_ident", ident_f, _valid_ident, "Enter valid Email or 10-digit Mobile.", "सही ईमेल या 10 अंकों का मोबाइल नंबर डालें।"),
-            FieldRule("login_cred", cred_f, lambda: bool((cred_f.value or "").strip()), "Enter Password or 4-digit PIN.", "पासवर्ड या 4 अंकों का पिन डालें।"),
+            FieldRule("login_ident", ident_f, _valid_ident, "Enter a valid Email ID.", "सही ईमेल पता डालें।"),
+            FieldRule("login_cred", cred_f, lambda: bool((cred_f.value or "").strip()), "Enter your Password.", "पासवर्ड डालें।"),
         ],
     )
     validator.bind(ident_f, cred_f)
@@ -452,12 +510,6 @@ async def render_login_screen(
             busy_bar.visible = False
             if isinstance(exc, ApiError):
                 pl = exc.payload or {}
-                if pl.get("user_not_found"):
-                    lock_txt.value = exc.hi if lang == "hi" else exc.en
-                    lock_box.visible = True
-                    state.page.update()
-                    show_snack(state, exc.hi if lang == "hi" else exc.en, is_error=True)
-                    return
                 if pl.get("email_verification_pending") and open_verify_email:
                     screen_active["flag"] = False
                     show_snack(state, exc.hi if lang == "hi" else exc.en, is_error=False)
@@ -473,6 +525,39 @@ async def render_login_screen(
             show_api_error(state, exc)
 
     login_btn.on_click = do_login
+
+    async def open_forgot_password(_e: ft.ControlEvent) -> None:
+        fp_email = text_field(t("email_addr", lang) + " *", value=(ident_f.value or "").strip(), keyboard_type=ft.KeyboardType.EMAIL)
+        fp_err = ft.Text("", size=12, color=RED)
+
+        async def send_reset(_ev: ft.ControlEvent) -> None:
+            em = (fp_email.value or "").strip().lower()
+            if not _is_valid_email(em):
+                fp_err.value = "Enter a valid Email ID." if lang == "en" else "सही ईमेल पता डालें।"
+                state.page.update()
+                return
+            try:
+                res = await state.api.invoke(
+                    "auth-pin",
+                    {"action": "request_password_reset", "email": em, "redirect_to": f"{load_web_url()}/auth/callback"},
+                )
+                state.page.pop_dialog()
+                show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Reset link sent if account exists."))
+            except Exception as exc:
+                fp_err.value = str(exc)
+                state.page.update()
+
+        state.page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                title=ft.Text(t("forgot_password", lang), weight=ft.FontWeight.BOLD),
+                content=ft.Column(controls=[fp_email, fp_err], tight=True, spacing=8),
+                actions=[
+                    ft.OutlinedButton(content="Cancel", on_click=lambda _: state.page.pop_dialog()),
+                    ft.FilledButton(content="Send Reset Link", bgcolor=BLUE, color="#FFFFFF", on_click=lambda ev: state.page.run_task(send_reset, ev)),
+                ],
+            )
+        )
 
     async def on_long_press_logo(_e: ft.ControlEvent) -> None:
         await open_hidden_admin_dialog(state)
@@ -499,6 +584,15 @@ async def render_login_screen(
             cred_f,
             busy_bar,
             login_btn,
+            ft.Row(
+                alignment=ft.MainAxisAlignment.END,
+                controls=[
+                    ft.TextButton(
+                        content=ft.Text(t("forgot_password", lang), size=12, color=BLUE),
+                        on_click=lambda ev: state.page.run_task(open_forgot_password, ev),
+                    )
+                ],
+            ),
             ft.Divider(height=12),
             ft.OutlinedButton(
                 content=t("register_tenant", lang),
@@ -572,7 +666,7 @@ async def render_register_tenant_screen(
             FieldRule("rt_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter your full name.", "अपना पूरा नाम लिखें।"),
             FieldRule("rt_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
             FieldRule("rt_email", email_f, lambda: _is_valid_email(email_f.value or ""), "Enter a valid Email ID.", "सही ईमेल पता डालें।"),
-            FieldRule("rt_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 6, "Password must be at least 6 characters.", "पासवर्ड कम से कम 6 अक्षरों का हो।"),
+            FieldRule("rt_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 8, "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का हो।"),
         ],
     )
     validator_holder["v"] = validator
@@ -681,7 +775,7 @@ async def render_register_owner_screen(
             FieldRule("ro_prop", prop_f, lambda: bool((prop_f.value or "").strip()), "Enter building/property name.", "घर / बिल्डिंग का नाम लिखें।"),
             FieldRule("ro_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
             FieldRule("ro_email", email_f, lambda: _is_valid_email(email_f.value or ""), "Enter a valid Email ID.", "सही ईमेल पता डालें।"),
-            FieldRule("ro_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 6, "Password must be at least 6 characters.", "पासवर्ड कम से कम 6 अक्षरों का हो।"),
+            FieldRule("ro_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 8, "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का हो।"),
         ],
     )
     validator.bind(name_f, prop_f, phone_f, email_f, pwd_f)
@@ -777,7 +871,7 @@ async def render_verify_email_screen(
             pass
 
     email_f = text_field(t("email_addr", lang) + " *", value=cur_email["val"], keyboard_type=ft.KeyboardType.EMAIL)
-    new_pwd_f = text_field("New Password (optional, min 6)" if lang == "en" else "नया पासवर्ड (वैकल्पिक, कम से कम 6)", password=True)
+    new_pwd_f = text_field("New Password (optional, min 8)" if lang == "en" else "नया पासवर्ड (वैकल्पिक, कम से कम 8)", password=True)
     busy = ft.ProgressBar(visible=False)
     info_txt = ft.Text(
         ("Verification link sent to " + cur_email["val"] + ". Open your inbox and click the link — the app will log you in.")
@@ -822,8 +916,8 @@ async def render_verify_email_screen(
         if not _is_valid_email(em):
             show_snack(state, "Enter a valid Email Address.", is_error=True)
             return
-        if npwd and len(npwd) < 6:
-            show_snack(state, "New password must be at least 6 characters.", is_error=True)
+        if npwd and len(npwd) < 8:
+            show_snack(state, "New password must be at least 8 characters.", is_error=True)
             return
         busy.visible = True
         state.page.update()

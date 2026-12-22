@@ -67,6 +67,7 @@ def set_session_cookies(
     role: str,
     email: str = "",
     email_verified: bool = False,
+    max_age: int = 60 * 60 * 24 * 30,
 ) -> None:
     user = session.get("user") or {}
     user_id = str(user.get("id") or "")
@@ -89,7 +90,7 @@ def set_session_cookies(
         httponly=True,
         samesite="lax",
         secure=get_settings().is_production,
-        max_age=60 * 60 * 24 * 30,
+        max_age=max_age,
         path="/",
     )
 
@@ -157,6 +158,7 @@ def set_admin_backup_cookie(
         "email_verified": admin_user.email_verified,
         "target_role": target_role,
         "target_label": target_label,
+        "impersonated_until": int(time.time()) + 60 * 30,
     }
     response.set_cookie(
         key=ADMIN_BACKUP_COOKIE,
@@ -164,7 +166,7 @@ def set_admin_backup_cookie(
         httponly=True,
         samesite="lax",
         secure=get_settings().is_production,
-        max_age=60 * 60 * 4,
+        max_age=60 * 30,
         path="/",
     )
 
@@ -175,6 +177,9 @@ def get_admin_backup(request: Request) -> Optional[Dict[str, Any]]:
         return None
     data = decode_signed_cookie(raw)
     if not data or not data.get("access_token") or not data.get("user_id"):
+        return None
+    exp_until = int(data.get("impersonated_until") or 0)
+    if exp_until and int(time.time()) > exp_until:
         return None
     return data
 

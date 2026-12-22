@@ -3,15 +3,16 @@
 A lightweight Python (FastAPI) + Supabase web app designed for **non-technical users** and **lower-end phones**, supporting **English and Hindi (हिन्दी)** and up to ~500 tenants on the **Supabase Free Tier**.
 
 ## Key Features
-- **Three Roles (Admin, Owner, Tenant)** with **Mobile Number + 4-Digit PIN** login:
-  - **Admin** (hidden portal `/ks-admin` → `/admin`): Approves newly registered property owners and has full read visibility across owners, tenants, co-residents, documents, and payments.
-  - **Property Owner**: Registers via `"Owner of property? Register here.."` (`/register-owner`). Once approved by Admin, can add/manage tenants (assisted entry or self-registered), approve profiles & co-resident changes, fix/increase rent, and approve cash payments.
+- **Three Roles (Admin, Owner, Tenant)** with **Google Sign-In**, **Email ID + Password (min 8 characters)**, and **Email Password Reset** (`/forgot-password`):
+  - Mobile numbers stay strictly as contact information (no mobile-number or PIN login).
+  - **Admin** (hidden portal `/ks-admin` → `/admin`; first Admin can be set up with **Google Sign-In** or **Email + 8+ Password**): Approves newly registered property owners and has full read visibility across owners, tenants, co-residents, documents, and payments.
+  - **Property Owner**: Registers via `"Owner of property? Register here.."` (`/register-owner`). Once approved by Admin, can add/manage tenants (with optional Email+Password login or **without login**), approve profiles & co-resident changes, fix/increase rent, and approve or reject tenant payments.
   - **Tenant**: Self-registers and fills Name, Hometown, Previous Address, Aadhaar Number + Upload, Optional Secondary ID + Upload, Emergency Contact, and compulsory Co-Resident details.
 - **Owner Contact & Owner ID on Approval**: Tenant UI prominently displays **"Subject to Owner Approval"** along with the Owner's Name, **Owner ID (`OWN-1001`)**, and tap-to-call phone number.
 - **Rent Fixing & Automatic Rent-Increase Notifications**: Increasing monthly rent records `rent_history` and automatically triggers a bilingual (English + Hindi) notification.
 - **Payments & 18-Minute Edit Window**:
-  - **Cash** payments stay pending until Owner approval while retaining the 18-minute edit window.
-  - **UPI / Bank Transfer / Other** modes dynamically show and require **Transaction ID** and **Payment Screenshot**.
+  - **All tenant-logged payments** (Cash, **UPI**, **Bank Transfer**, and **Other**) remain **pending until Owner approval** while retaining the 18-minute edit window.
+  - **UPI / Bank Transfer / Other** modes dynamically show and require **Transaction ID** (unique per owner) and **Payment Screenshot**.
   - After 18 minutes, Postgres RLS & triggers lock edits so only the Owner can update the payment.
 - **Strict Upload Limits**: Only **JPG/JPEG** and **PDF** files up to **2 MB** are accepted, with client-side & server-side JPEG compression to stay well within Supabase's 1 GB free storage.
 - **Vacate Workflow & 6-Month Old Tenants**: Owner or Tenant can set a room vacate date (alerting both parties). Once vacated, Owner clicks **Confirm Tenant Vacated** — this deletes the tenant's login account while preserving their record under **Old Tenants** for **6 months**.
@@ -30,13 +31,8 @@ python3 -m venv .venv
 
 ### 2. Set Up Your Supabase Project
 1. Create a free project on [supabase.com](https://supabase.com).
-2. Run the SQL migrations in order in the Supabase SQL Editor (or via Supabase CLI):
-   - `supabase/migrations/0001_initial_schema.sql`
-   - `supabase/migrations/0002_harden_triggers_and_consolidate_rls.sql`
-   - `supabase/migrations/0003_v2_features_admin_payments_uploads.sql`
-   - `supabase/migrations/0004_owner_profile_reapproval.sql`
-   - `supabase/migrations/0005_vacate_and_soft_delete.sql`
-3. Deploy the Edge Function (`auth-pin`) from `supabase/functions/auth-pin/index.ts` with JWT verification turned off:
+2. Run the SQL migrations (`0001` through `0015`) in numerical order in the Supabase SQL Editor (or via Supabase CLI).
+3. Deploy the `auth-pin` Edge Function with JWT verification turned off:
    ```bash
    supabase functions deploy auth-pin --no-verify-jwt
    ```

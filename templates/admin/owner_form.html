@@ -42,17 +42,21 @@
     </div>
     <div class="grid-2">
       <div class="form-group">
-        <label for="approval_status">{{ 'स्थिति (Approval Status)' if lang == 'hi' else 'Approval Status' }} *</label>
-        <select id="approval_status" name="approval_status" required>
-          {% for st in ['approved', 'pending', 'rejected'] %}
-          <option value="{{ st }}" {{ 'selected' if (owner and owner.approval_status == st) or (not owner and st == 'approved') else '' }}>{{ t('status_' ~ st) }}</option>
-          {% endfor %}
-        </select>
+        <label for="email">{{ t('email_label') }} {{ '' if owner else '*' }}</label>
+        <input id="email" name="email" type="email" {{ '' if owner else 'required' }} value="{{ owner.email or '' if owner else '' }}" placeholder="owner@example.com">
       </div>
       <div class="form-group">
-        <label for="pin">{{ t('pin_4_digit') }} {{ '' if owner else '*' }}</label>
-        <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" {{ '' if owner else 'required' }} placeholder="{{ 'छोड़ें यदि नहीं बदलना' if owner and lang == 'hi' else ('Leave blank to keep unchanged' if owner else '4 digits') }}">
+        <label for="password">{{ t('password_label') }}</label>
+        <input id="password" name="password" type="password" minlength="8" placeholder="{{ 'छोड़ें यदि नहीं बदलना' if owner and lang == 'hi' else ('Leave blank to keep unchanged' if owner else 'Optional min 8 chars (or Google/Reset)') }}">
       </div>
+    </div>
+    <div class="form-group">
+      <label for="approval_status">{{ 'स्थिति (Approval Status)' if lang == 'hi' else 'Approval Status' }} *</label>
+      <select id="approval_status" name="approval_status" required>
+        {% for st in ['approved', 'pending', 'rejected'] %}
+        <option value="{{ st }}" {{ 'selected' if (owner and owner.approval_status == st) or (not owner and st == 'approved') else '' }}>{{ t('status_' ~ st) }}</option>
+        {% endfor %}
+      </select>
     </div>
     <button type="submit" class="btn btn-primary btn-block">{{ t('save') }}</button>
   </form>

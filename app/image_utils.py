@@ -8,6 +8,45 @@ MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MB hard cap
 MAX_IMAGE_DIM = 1400
 
 
+def _strip_jpeg_segments(data: bytes) -> bytes:
+    """Remove APP1..APP15 (EXIF/GPS/XMP/ICC) and COM comment markers from JPEG bytes."""
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return data
+    out = bytearray(b"\xff\xd8")
+    i = 2
+    n = len(data)
+    while i < n:
+        if data[i] != 0xFF:
+            return data
+        while i < n and data[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = data[i]
+        i += 1
+        if marker in (0x00, 0x01) or (0xD0 <= marker <= 0xD9):
+            out.extend((0xFF, marker))
+            if marker == 0xD9:
+                break
+            continue
+        if marker == 0xDA:
+            out.extend((0xFF, marker))
+            out.extend(data[i:])
+            return bytes(out)
+        if i + 2 > n:
+            break
+        seg_len = int.from_bytes(data[i : i + 2], "big")
+        if seg_len < 2 or i + seg_len > n:
+            return data
+        if (0xE1 <= marker <= 0xEF) or marker == 0xFE:
+            i += seg_len
+            continue
+        out.extend((0xFF, marker))
+        out.extend(data[i : i + seg_len])
+        i += seg_len
+    return bytes(out)
+
+
 def process_id_upload(raw_bytes: bytes, content_type: str, filename: str = "") -> Tuple[bytes, str, str]:
     """
     Validate and process an uploaded file.
@@ -47,13 +86,14 @@ def process_id_upload(raw_bytes: bytes, content_type: str, filename: str = "") -
             if max(img.size) > MAX_IMAGE_DIM:
                 img.thumbnail((MAX_IMAGE_DIM, MAX_IMAGE_DIM), Image.Resampling.LANCZOS)
 
+            img.info.clear()
             out = BytesIO()
             img.save(out, format="JPEG", quality=80, optimize=True)
-            compressed = out.getvalue()
+            compressed = _strip_jpeg_segments(out.getvalue())
             if len(compressed) > MAX_FILE_BYTES:
                 out = BytesIO()
                 img.save(out, format="JPEG", quality=60, optimize=True)
-                compressed = out.getvalue()
+                compressed = _strip_jpeg_segments(out.getvalue())
             if len(compressed) > MAX_FILE_BYTES:
                 raise ValueError("File size must not exceed 2 MB.")
             return compressed, "image/jpeg", "jpg"

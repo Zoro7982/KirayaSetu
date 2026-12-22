@@ -31,9 +31,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "hi": "केवल JPG या PDF फ़ाइल (अधिकतम 2 MB)",
     },
     # Auth / Login / Registration
-    "login_title": {"en": "Login with Mobile & 4-Digit PIN", "hi": "मोबाइल और 4-अंक पिन से लॉग इन करें"},
-    "mobile_number": {"en": "10-Digit Mobile Number", "hi": "10 अंकों का मोबाइल नंबर"},
-    "pin_4_digit": {"en": "4-Digit PIN", "hi": "4-अंक का पिन"},
+    "login_title": {"en": "Login with Email or Google", "hi": "ईमेल या Google से लॉग इन करें"},
+    "mobile_number": {"en": "10-Digit Mobile Number (Contact)", "hi": "10 अंकों का मोबाइल नंबर (संपर्क)"},
+    "pin_4_digit": {"en": "Password (min 8 characters)", "hi": "पासवर्ड (कम से कम 8 अक्षर)"},
     "login_btn": {"en": "Login", "hi": "लॉग इन करें"},
     "new_tenant_register": {
         "en": "New Tenant? Register Here",
@@ -127,8 +127,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "rent_due_day": {"en": "Rent Due Day of Month", "hi": "किराया देने की तारीख (1-28)"},
     "move_in_date": {"en": "Move-in Date", "hi": "रहने की शुरुआत की तारीख"},
     "set_login_pin_optional": {
-        "en": "Set 4-Digit Login PIN (Optional for phone access)",
-        "hi": "4-अंक का लॉग इन पिन सेट करें (वैकल्पिक)",
+        "en": "Login Email & Password (Optional)",
+        "hi": "लॉग इन ईमेल और पासवर्ड (वैकल्पिक)",
     },
     # Statuses
     "status_approved": {"en": "Approved", "hi": "मंज़ूर"},
@@ -175,8 +175,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "view_screenshot": {"en": "View Screenshot", "hi": "स्क्रीनशॉट देखें"},
     "reference_note": {"en": "Note (Optional)", "hi": "नोट (वैकल्पिक)"},
     "cash_approval_hint": {
-        "en": "Cash payments remain pending until approved by the Owner. You still have 18 minutes to edit.",
-        "hi": "नकद भुगतान मालिक की मंज़ूरी के बाद ही मान्य होगा। आप 18 मिनट तक सुधार कर सकते हैं।",
+        "en": "All tenant-logged payments (Cash, UPI, Bank Transfer, Other) remain pending until approved by the Owner. You still have 18 minutes to edit.",
+        "hi": "किरायेदार द्वारा दर्ज सभी भुगतान (नकद, यूपीआई, बैंक ट्रांसफर, अन्य) मालिक की मंज़ूरी तक लंबित रहते हैं। आप 18 मिनट तक सुधार कर सकते हैं।",
     },
     "editable_window_hint": {
         "en": "Note: Once logged, you can edit a payment for 18 minutes. After 18 minutes, only the Owner can update it.",
@@ -248,10 +248,13 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "admin_return_to_admin": {"en": "Exit Impersonation (Back to Admin)", "hi": "एडमिन पैनल पर वापस जाएँ"},
     "continue_with_google": {"en": "Continue with Google", "hi": "Google से जारी रखें"},
     "or_divider": {"en": "or", "hi": "या"},
-    "email_or_mobile": {"en": "Email ID or Mobile Number", "hi": "ईमेल आईडी या मोबाइल नंबर"},
-    "password_or_pin": {"en": "Password (or existing 4-digit PIN)", "hi": "पासवर्ड (या पुराना 4-अंकीय पिन)"},
+    "email_or_mobile": {"en": "Email Address", "hi": "ईमेल पता"},
+    "password_or_pin": {"en": "Password", "hi": "पासवर्ड"},
     "email_label": {"en": "Email Address", "hi": "ईमेल पता"},
-    "password_label": {"en": "Password (min 6 characters)", "hi": "पासवर्ड (कम से कम 6 अक्षर)"},
+    "password_label": {"en": "Password (min 8 characters)", "hi": "पासवर्ड (कम से कम 8 अक्षर)"},
+    "forgot_password_link": {"en": "Forgot password? Reset by email", "hi": "पासवर्ड भूल गए? ईमेल से रीसेट करें"},
+    "forgot_password_title": {"en": "Reset Password by Email", "hi": "ईमेल से पासवर्ड रीसेट करें"},
+    "reset_password_title": {"en": "Set New Password", "hi": "नया पासवर्ड सेट करें"},
     "email_verify_title": {"en": "Verify Your Email Address", "hi": "अपना ईमेल पता सत्यापित करें"},
     "email_verify_old_sub": {
         "en": "To keep your account secure and enable Email / Google Sign-In, please register and verify your email address before continuing.",
@@ -262,8 +265,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "hi": "हमने आपके ईमेल इनबॉक्स में एक सत्यापन लिंक भेजा है। सीधे लॉग इन होने के लिए अपने ईमेल में उस लिंक पर क्लिक करें।",
     },
     "new_password_optional": {
-        "en": "Set New Password (optional, min 6 chars — leave blank to keep current PIN)",
-        "hi": "नया पासवर्ड सेट करें (वैकल्पिक, कम से कम 6 अक्षर — पुराना पिन रखने के लिए खाली छोड़ें)",
+        "en": "Set New Password (optional, min 8 chars)",
+        "hi": "नया पासवर्ड सेट करें (वैकल्पिक, कम से कम 8 अक्षर)",
     },
     "otp_code_label": {"en": "6-Digit Verification Code", "hi": "6-अंकीय सत्यापन कोड"},
     "verify_code_btn": {"en": "Verify Email Code", "hi": "कोड सत्यापित करें"},

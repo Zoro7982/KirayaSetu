@@ -8,6 +8,94 @@ import httpx
 from app.config import get_settings
 
 
+_DB_ERROR_MAP: List[Tuple[str, str, str]] = [
+    (
+        "uq_payments_owner_txn",
+        "This Transaction ID has already been recorded for this property owner. Please check before re-submitting.",
+        "यह ट्रांज़ैक्शन आईडी इस मकान मालिक के पास पहले से दर्ज है। कृपया दोबारा दर्ज करने से पहले जाँच करें।",
+    ),
+    (
+        "PAYMENT_BAD_MONTH",
+        "Billing month must be valid (YYYY-MM) within the last 24 months and next 2 months.",
+        "बिलिंग महीना सही (YYYY-MM) और पिछले 24 से अगले 2 महीनों के भीतर होना चाहिए।",
+    ),
+    (
+        "PAYMENT_PROOF_MISSING",
+        "Valid payment screenshot upload (JPG or PDF) is required for non-cash payments.",
+        "गैर-नकद भुगतान के लिए अपलोड किया गया पेमेंट स्क्रीनशॉट (JPG या PDF) अनिवार्य है।",
+    ),
+    (
+        "PAYMENT_EDIT_WINDOW_EXPIRED",
+        "The 18-minute edit window has ended. Only the Owner can update this payment now.",
+        "18 मिनट की सुधार अवधि समाप्त हो चुकी है। अब केवल मकान मालिक ही इस भुगतान को बदल सकते हैं।",
+    ),
+    (
+        "PAYMENT_FORBIDDEN_REVIEW_FIELDS",
+        "Only the Owner can approve, reject, or review payments.",
+        "भुगतान की मंज़ूरी या समीक्षा केवल मकान मालिक ही कर सकते हैं।",
+    ),
+    (
+        "PAYMENT_ALREADY_REVIEWED",
+        "This payment has already been reviewed by the Owner and can no longer be edited.",
+        "यह भुगतान मकान मालिक द्वारा समीक्षित हो चुका है और अब इसमें बदलाव नहीं किया जा सकता।",
+    ),
+    (
+        "PAYMENT_TXN_ID_REQUIRED",
+        "Transaction ID is required for UPI, Bank, or Other payments.",
+        "UPI, बैंक या अन्य भुगतान के लिए ट्रांज़ैक्शन आईडी अनिवार्य है।",
+    ),
+    (
+        "PAYMENT_SCREENSHOT_REQUIRED",
+        "Payment screenshot upload (JPG or PDF) is required for UPI, Bank, or Other payments.",
+        "UPI, बैंक या अन्य भुगतान के लिए पेमेंट स्क्रीनशॉट (JPG या PDF) अपलोड करना अनिवार्य है।",
+    ),
+    (
+        "PAYMENT_IMMUTABLE_METADATA",
+        "Cannot alter payment ownership or edit-window timestamps.",
+        "भुगतान के स्वामित्व या समय सीमा विवरण में बदलाव नहीं किया जा सकता।",
+    ),
+    (
+        "PAYMENT_NOT_CREATOR",
+        "You can only edit payments that you logged within the 18-minute window.",
+        "आप केवल 18 मिनट के भीतर अपने दर्ज किए गए भुगतान में ही सुधार कर सकते हैं।",
+    ),
+    (
+        "TENANT_FORBIDDEN_FIELDS",
+        "Tenants cannot modify restricted account, rent, or approval fields.",
+        "किरायेदार किराया, मंज़ूरी या प्रतिबंधित खाता फ़ील्ड नहीं बदल सकते।",
+    ),
+    (
+        "MEMBER_LOCKED",
+        "Approved co-resident details cannot be overwritten directly. Submit an edit or removal request for Owner approval.",
+        "मंज़ूर सह-निवासी की जानकारी सीधे बदली नहीं जा सकती। बदलाव या हटाने का अनुरोध भेजें।",
+    ),
+    (
+        "OWNER_NOT_APPROVED",
+        "Your owner account must be approved by Admin and active before managing tenant records.",
+        "किरायेदार रिकॉर्ड प्रबंधित करने से पहले आपका मालिक खाता एडमिन द्वारा मंज़ूर और सक्रिय होना आवश्यक है।",
+    ),
+    (
+        "OWNER_FORBIDDEN_FIELDS",
+        "Only Admin can change owner approval, active, or verification status.",
+        "मालिक की मंज़ूरी, सक्रियता या सत्यापन स्थिति केवल एडमिन बदल सकते हैं।",
+    ),
+]
+
+
+def map_db_error_message(raw_en: str, raw_hi: str = "") -> Tuple[str, str]:
+    """Translate raw database constraint or trigger codes into clear English and Hindi user errors."""
+    text = raw_en or ""
+    for needle, en, hi in _DB_ERROR_MAP:
+        if needle in text:
+            return en, hi
+    if "row-level security" in text.lower() or "permission denied" in text.lower():
+        return (
+            "Permission denied for this operation.",
+            "इस कार्य के लिए आपके पास अनुमति नहीं है।",
+        )
+    return raw_en, (raw_hi or raw_en)
+
+
 class SupabaseError(Exception):
     """Raised when Supabase returns an error response."""
 
@@ -69,8 +157,10 @@ class SupabaseClient:
                 or str(payload)
             )
             msg_hi = payload.get("error_hi", "")
-            return str(msg), str(msg_hi), payload
-        return str(payload), "", {}
+            mapped_en, mapped_hi = map_db_error_message(str(msg), str(msg_hi))
+            return mapped_en, mapped_hi, payload
+        mapped_en, mapped_hi = map_db_error_message(str(payload), "")
+        return mapped_en, mapped_hi, {}
 
     @classmethod
     def _extract_error(cls, resp: httpx.Response) -> Tuple[str, str]:
@@ -138,6 +228,15 @@ class SupabaseClient:
             msg, msg_hi = self._extract_error(resp)
             raise SupabaseError(msg, resp.status_code, msg_hi)
         return resp.json()
+
+    async def sign_out(self, access_token: str) -> None:
+        if not access_token:
+            return
+        url = f"{self.base_url}/auth/v1/logout"
+        try:
+            await self._request("POST", url, headers=self._headers(access_token))
+        except SupabaseError:
+            pass
 
     async def get_auth_user(self, access_token: str) -> Dict[str, Any]:
         url = f"{self.base_url}/auth/v1/user"
@@ -256,7 +355,6 @@ class SupabaseClient:
             access_token,
             {
                 "Content-Type": content_type,
-                "x-upsert": "true",
             },
         )
         resp = await self._request("POST", url, content=content, headers=headers)

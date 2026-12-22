@@ -42,6 +42,7 @@ class AppState:
     file_picker: ft.FilePicker
     url_launcher: ft.UrlLauncher
     prefs: ft.SharedPreferences
+    secure_storage: Any = None
     lang: str = "en"
     access_token: str = ""
     refresh_token: str = ""
@@ -483,7 +484,11 @@ async def save_session(
         raw_email = ""
     state.email = raw_email
     state.email_verified = bool(email_verified)
-    await state.prefs.set("ks_refresh_token", state.refresh_token)
+    if state.secure_storage is not None:
+        await state.secure_storage.set("ks_refresh_token", state.refresh_token)
+        await state.prefs.remove("ks_refresh_token")
+    else:
+        await state.prefs.set("ks_refresh_token", state.refresh_token)
     await state.prefs.set("ks_role", role)
     await state.prefs.set("ks_email", state.email)
     await state.prefs.set("ks_email_verified", "1" if state.email_verified else "0")
@@ -491,6 +496,8 @@ async def save_session(
 
 
 async def clear_session(state: AppState) -> None:
+    if state.access_token:
+        await state.api.sign_out(state.access_token)
     state.access_token = ""
     state.refresh_token = ""
     state.role = ""
@@ -501,6 +508,11 @@ async def clear_session(state: AppState) -> None:
     state.tenant_tab = 0
     state.admin_tab = 0
     state.extra.clear()
+    if state.secure_storage is not None:
+        try:
+            await state.secure_storage.remove("ks_refresh_token")
+        except Exception:
+            pass
     await state.prefs.remove("ks_refresh_token")
     await state.prefs.remove("ks_role")
     await state.prefs.remove("ks_email")
@@ -587,7 +599,11 @@ def mount_screen(
             state.extra.pop("owner_subview", None)
             state.extra.pop("tenant_cache", None)
             state.extra.pop("admin_cache", None)
-            await state.prefs.set("ks_refresh_token", state.refresh_token)
+            if state.secure_storage is not None:
+                await state.secure_storage.set("ks_refresh_token", state.refresh_token)
+                await state.prefs.remove("ks_refresh_token")
+            else:
+                await state.prefs.set("ks_refresh_token", state.refresh_token)
             await state.prefs.set("ks_role", "admin")
             if state.render_fn:
                 await state.render_fn()
