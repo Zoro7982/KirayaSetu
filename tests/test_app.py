@@ -67,7 +67,8 @@ def test_18_minute_payment_edit_window():
     }
     assert payment_seconds_remaining(p_expired, now) == 0
     assert can_edit_payment(p_expired, "tenant", "tenant-1", now) is False
-    assert can_edit_payment(p_expired, "owner", "owner-1", now) is True
+    # K03: Owners cannot silently edit payments; they reject pending or reverse approved with a reason.
+    assert can_edit_payment(p_expired, "owner", "owner-1", now) is False
 
 
 def test_upload_only_jpg_and_pdf_max_2mb():
@@ -1166,3 +1167,232 @@ def test_r08_ci_workflow_exists_and_deps_upgraded():
     assert "pytest" in ci_txt
     assert "pip-audit" in ci_txt
     assert "postgres:16" in ci_txt
+
+
+def test_phase2_ist_dates_0030_boundary_and_indian_inr_formatting():
+    import sys as _sys
+    if str(BASE_DIR / "android_app") not in _sys.path:
+        _sys.path.insert(0, str(BASE_DIR / "android_app"))
+    import validators as android_val
+    from app.dependencies import current_billing_month, format_inr, today_ist, today_ist_iso
+
+    # 1st of July 2026 at 00:30 IST == 30th June 2026 at 19:00 UTC
+    utc_ref = datetime(2026, 6, 30, 19, 0, 0, tzinfo=timezone.utc)
+    assert current_billing_month(utc_ref) == "2026-07"
+    assert today_ist(utc_ref).isoformat() == "2026-07-01"
+    assert today_ist_iso(utc_ref) == "2026-07-01"
+    assert android_val.current_billing_month(utc_ref) == "2026-07"
+    assert android_val.today_ist_iso(utc_ref) == "2026-07-01"
+
+    # E16: Shared Indian comma grouping across Web & Android
+    for num, expected in [(0, "0"), (950, "950"), (16000, "16,000"), (100000, "1,00,000"), (1250000, "12,50,000")]:
+        assert format_inr(num) == expected
+        assert android_val.format_inr(num) == expected
+
+
+def test_phase2_web_and_android_rent_not_set_partial_advance_reverse_and_receipt(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import FLASH_COOKIE, SESSION_COOKIE, decode_signed_cookie, encode_signed_cookie
+
+    def _dec_flash(raw: str):
+        return decode_signed_cookie(raw.strip('"')) if raw else None
+
+    ledger_calls = []
+
+    async def fake_rpc(fn_name: str, access_token: str, params: dict):
+        ledger_calls.append((fn_name, params))
+        if fn_name == "get_owner_monthly_summary":
+            return {
+                "billing_month": params.get("p_month") or "2026-07",
+                "as_of_ist": "2026-07-01 00:30",
+                "total_matched": 2,
+                "totals": {
+                    "active_tenants": 2,
+                    "rent_not_set_count": 1,
+                    "paid_count": 0,
+                    "partial_count": 1,
+                    "unpaid_count": 0,
+                    "advance_count": 0,
+                    "overdue_count": 0,
+                    "pending_payments_count": 1,
+                    "total_expected_month": 6000,
+                    "total_approved_collected_month": 4000,
+                    "total_pending_month": 1000,
+                    "total_pending_all": 1000,
+                    "total_outstanding": 2000,
+                    "total_advance_credit": 0,
+                },
+                "tenants": [
+                    {
+                        "id": "ten-1",
+                        "tenant_code": "TEN-1001",
+                        "full_name": "Ramesh Kumar",
+                        "room_number": "101",
+                        "phone": "9800000001",
+                        "aadhaar_number": "123412341234",
+                        "occupants_count": 1,
+                        "approval_status": "approved",
+                        "created_by_owner": False,
+                        "effective_rent_today": 6000,
+                        "curr_rent": 6000,
+                        "rent_status": "set",
+                        "paid_curr": 4000,
+                        "pending_curr": 1000,
+                        "pending_all": 1000,
+                        "arrears_prior": 0,
+                        "net_balance_due": 2000,
+                        "advance_balance": 0,
+                        "month_status": "partial",
+                        "is_overdue": False,
+                    },
+                    {
+                        "id": "ten-2",
+                        "tenant_code": "TEN-1002",
+                        "full_name": "Sita Unset",
+                        "room_number": "102",
+                        "phone": "9800000002",
+                        "aadhaar_number": "432143214321",
+                        "occupants_count": 1,
+                        "approval_status": "approved",
+                        "created_by_owner": True,
+                        "effective_rent_today": 0,
+                        "curr_rent": 0,
+                        "rent_status": "not_set",
+                        "paid_curr": 0,
+                        "pending_curr": 0,
+                        "pending_all": 0,
+                        "arrears_prior": 0,
+                        "net_balance_due": 0,
+                        "advance_balance": 0,
+                        "month_status": "rent_not_set",
+                        "is_overdue": False,
+                    },
+                ],
+            }
+        if fn_name == "get_tenant_ledger":
+            return {
+                "billing_month": "2026-07",
+                "as_of_ist": "2026-07-01 00:30",
+                "rent_status": "set",
+                "current_month_rent": 6000,
+                "effective_rent_today": 6000,
+                "arrears_prior": 500,
+                "current_month_approved_paid": 4000,
+                "current_month_pending": 1000,
+                "total_pending_all": 1000,
+                "net_balance_due": 2500,
+                "advance_balance": 0,
+                "month_status": "partial",
+                "is_overdue": False,
+                "scheduled_rent_change": {"new_rent": 6500, "effective_from": "2026-09-01", "reason": "Annual"},
+            }
+        if fn_name == "get_payments_page":
+            return {
+                "total_count": 1,
+                "payments": [
+                    {
+                        "id": "pay-1",
+                        "tenant_id": "ten-1",
+                        "tenant_name": "Ramesh Kumar",
+                        "billing_month": "2026-07",
+                        "expected_rent": 6000,
+                        "amount_paid": 4000,
+                        "payment_method": "upi",
+                        "payment_date": "2026-07-01",
+                        "transaction_id": "UPI123",
+                        "approval_status": "approved",
+                        "logged_by_user_id": "ten-u1",
+                        "logged_by_role": "tenant",
+                        "editable_until": "2026-07-01T00:00:00+00:00",
+                    }
+                ],
+            }
+        return {"id": "pay-1", "status": "ok"}
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "owners":
+            row = {"id": "own-1", "owner_code": "OWN-1001", "full_name": "Patel", "property_name": "Patel Niwas", "phone": "9900000001", "approval_status": "approved", "is_active": True}
+            return row if single else [row]
+        if table == "tenants":
+            row = {"id": "ten-1", "owner_id": "own-1", "tenant_code": "TEN-1001", "full_name": "Ramesh Kumar", "room_number": "101", "phone": "9800000001", "hometown": "Gaya", "last_location": "Patna", "aadhaar_number": "123412341234", "emergency_contact_name": "Kin", "emergency_contact_phone": "9800000099", "occupants_count": 1, "monthly_rent": 6000, "approval_status": "approved", "lifecycle_status": "active"}
+            return row if single else [row]
+        if table == "payments":
+            row = {"id": "pay-1", "tenant_id": "ten-1", "owner_id": "own-1", "billing_month": "2026-07", "expected_rent": 6000, "amount_paid": 4000, "payment_method": "upi", "payment_date": "2026-07-01", "transaction_id": "UPI123", "approval_status": "approved", "reference_note": "", "review_note": "", "reversal_reason": ""}
+            return row if single else [row]
+        if table == "payment_events":
+            return [{"event_type": "created", "actor_role": "tenant", "reason": "", "created_at": "2026-07-01T00:05:00Z", "old_data": None, "new_data": {"amount_paid": 4000, "payment_method": "upi", "approval_status": "pending"}}]
+        return None if single else []
+
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+
+    owner_cookie = encode_signed_cookie({
+        "access_token": "tok_own",
+        "refresh_token": "ref_own",
+        "role": "owner",
+        "user_id": "own-1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+    c_own = TestClient(app)
+    c_own.cookies.set(SESSION_COOKIE, owner_cookie)
+
+    # Owner dashboard displays Rent Not Set (D04) & Pending Approval link (E20) & Net Balance Due
+    r_dash = c_own.get("/owner")
+    assert r_dash.status_code == 200
+    assert "Rent Not Set" in r_dash.text
+    assert "Awaiting Owner Confirmation" in r_dash.text
+
+    # Owner payments page has unselected payment mode (E05) & no silent Edit button (E17)
+    r_op = c_own.get("/owner/payments?month=2026-07")
+    assert r_op.status_code == 200
+    assert "-- Select payment mode --" in r_op.text
+    assert "Reverse Payment" in r_op.text
+
+    # K03: Owner reject without reason & reverse without reason rejected; valid reverse calls owner_reverse_payment; silent update blocked
+    r_rej_blank = c_own.post("/owner/payments/pay-1/review", data={"decision": "reject", "note": ""}, follow_redirects=False)
+    assert r_rej_blank.status_code == 303
+    assert _dec_flash(r_rej_blank.cookies.get(FLASH_COOKIE, ""))["kind"] == "error"
+
+    r_rev_blank = c_own.post("/owner/payments/pay-1/reverse", data={"reason": "   "}, follow_redirects=False)
+    assert r_rev_blank.status_code == 303
+    assert _dec_flash(r_rev_blank.cookies.get(FLASH_COOKIE, ""))["kind"] == "error"
+
+    r_rev_ok = c_own.post("/owner/payments/pay-1/reverse", data={"reason": "Wrong UTR entry"}, follow_redirects=False)
+    assert r_rev_ok.status_code == 303
+    assert ("owner_reverse_payment", {"p_payment_id": "pay-1", "p_reason": "Wrong UTR entry"}) in ledger_calls
+
+    r_upd_blocked = c_own.post("/owner/payments/pay-1/update", data={"amount_paid": "1", "payment_method": "cash"}, follow_redirects=False)
+    assert r_upd_blocked.status_code == 303
+    assert _dec_flash(r_upd_blocked.cookies.get(FLASH_COOKIE, ""))["kind"] == "error"
+
+    # E15: Dedicated receipt & immutable history view works
+    r_rec = c_own.get("/payments/pay-1")
+    assert r_rec.status_code == 200
+    assert "Immutable Payment History" in r_rec.text
+
+    # Tenant dashboard & payments view (D03, E04 suggested balance, E05, E13 neutral lock, D04)
+    ten_cookie = encode_signed_cookie({
+        "access_token": "tok_ten",
+        "refresh_token": "ref_ten",
+        "role": "tenant",
+        "user_id": "ten-u1",
+        "email_verified": True,
+        "expires_at": 9999999999,
+    })
+    c_ten = TestClient(app)
+    c_ten.cookies.set(SESSION_COOKIE, ten_cookie)
+    assert "Net Balance Due" in c_ten.get("/tenant").text
+    tp_html = c_ten.get("/tenant/payments").text
+    assert 'value="2500"' in tp_html  # E04 suggested remaining due instead of full 6000
+    assert "-- Select payment mode --" in tp_html  # E05
+    assert "badge-neutral" in tp_html  # E13 locked badge is neutral, not red rejected
+
+    # Android parity checks (E07, E08, E09, E12, E15, E18, K03)
+    own_py = (BASE_DIR / "android_app" / "owner_views.py").read_text(encoding="utf-8")
+    ten_py = (BASE_DIR / "android_app" / "tenant_views.py").read_text(encoding="utf-8")
+    for marker in ("owner_reverse_payment", "get_owner_monthly_summary", "p_effective_from", "rent_history", "show_reason_dialog", "show_receipt_dialog", "file_upload_box"):
+        assert marker in own_py
+    for marker in ("get_tenant_ledger", "show_receipt_dialog", "payment_date", "replaces_payment_id", "can_edit_payment"):
+        assert marker in ten_py
+

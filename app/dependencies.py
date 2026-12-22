@@ -2,7 +2,7 @@
 
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -279,23 +279,39 @@ def payment_seconds_remaining(payment: Dict[str, Any], now_utc: Optional[datetim
     return max(0, diff)
 
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
 def can_edit_payment(payment: Dict[str, Any], role: str, user_id: str, now_utc: Optional[datetime] = None) -> bool:
-    """Owners can always edit; tenants can edit only their own logged payments within 18 minutes."""
+    """Tenants can edit only their own pending payments within the 18-minute window; owners reject or reverse instead."""
     if role == "owner":
-        return True
+        return False
     if payment.get("logged_by_user_id") != user_id:
+        return False
+    if payment.get("approval_status", "pending") != "pending":
         return False
     return payment_seconds_remaining(payment, now_utc) > 0
 
 
 def format_inr(amount: Any) -> str:
+    """Format INR using Indian digit grouping (1,00,000), matching Android."""
     try:
-        val = float(amount or 0)
+        val = int(round(float(amount or 0)))
     except (TypeError, ValueError):
         return "0"
-    if val.is_integer():
-        return f"{int(val):,}"
-    return f"{val:,.2f}"
+    neg = val < 0
+    s = str(abs(val))
+    if len(s) > 3:
+        last3 = s[-3:]
+        rest = s[:-3]
+        parts = []
+        while len(rest) > 2:
+            parts.insert(0, rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            parts.insert(0, rest)
+        s = ",".join(parts) + "," + last3
+    return ("-" if neg else "") + s
 
 
 def normalize_phone(raw: str) -> str:
@@ -307,5 +323,19 @@ def normalize_phone(raw: str) -> str:
     return digits
 
 
-def current_billing_month() -> str:
-    return datetime.now().strftime("%Y-%m")
+def today_ist(now_utc: Optional[datetime] = None) -> date:
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    return ref.astimezone(IST).date()
+
+
+def today_ist_iso(now_utc: Optional[datetime] = None) -> str:
+    return today_ist(now_utc).isoformat()
+
+
+def current_billing_month(now_utc: Optional[datetime] = None) -> str:
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    return ref.astimezone(IST).strftime("%Y-%m")

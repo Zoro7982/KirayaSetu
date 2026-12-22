@@ -29,7 +29,12 @@
   <div class="stat-card">
     <div class="stat-label">{{ t('collected_this_month') }} ({{ current_month }})</div>
     <div class="stat-val" style="color:#137333;">₹{{ format_inr(stats.collected_month) }}</div>
-    <div class="muted" style="font-size:12px;">{{ t('expected_this_month') }}: ₹{{ format_inr(stats.expected_month) }}</div>
+    <div class="muted" style="font-size:12px;">
+      {{ t('expected_this_month') }}: ₹{{ format_inr(stats.expected_month) }}
+      {% if stats.total_outstanding > 0 %} &bull; {{ t('net_balance_due') }}: <strong>₹{{ format_inr(stats.total_outstanding) }}</strong>{% endif %}
+      {% if stats.pending_all > 0 %} &bull; <a href="/owner/approvals" style="color:#b06000;font-weight:700;">{{ t('pending_approval_amt') }}: ₹{{ format_inr(stats.pending_all) }}</a>{% endif %}
+    </div>
+    <div class="muted" style="font-size:11px;">{{ t('as_of_label') }}: {{ stats.as_of_ist }}</div>
   </div>
 </div>
 
@@ -67,6 +72,10 @@
         <option value="pending" {{ 'selected' if f == 'pending' else '' }}>{{ t('status_pending') }}</option>
         <option value="owner_filled" {{ 'selected' if f == 'owner_filled' else '' }}>{{ t('owner_filled') }}</option>
         <option value="unpaid" {{ 'selected' if f == 'unpaid' else '' }}>{{ t('unpaid') }} / {{ t('partial') }} ({{ current_month }})</option>
+        <option value="overdue" {{ 'selected' if f == 'overdue' else '' }}>{{ t('overdue') }}</option>
+        <option value="rent_not_set" {{ 'selected' if f == 'rent_not_set' else '' }}>{{ t('rent_not_set') }}</option>
+        <option value="pending_payment" {{ 'selected' if f == 'pending_payment' else '' }}>{{ t('pending_approval_amt') }}</option>
+        <option value="paid" {{ 'selected' if f == 'paid' else '' }}>{{ t('paid') }} / {{ t('advance') }}</option>
       </select>
     </div>
     <div class="row-between">
@@ -89,7 +98,9 @@
        data-search="{{ (item.full_name ~ ' ' ~ (item.room_number or '') ~ ' ' ~ (item.phone or '') ~ ' ' ~ item.tenant_code ~ ' ' ~ (item.aadhaar_number[-4:] if item.aadhaar_number else '')) | lower }}"
        data-approval="{{ item.approval_status }}"
        data-owner-filled="{{ '1' if item.created_by_owner else '0' }}"
-       data-month-status="{{ item.month_status }}">
+       data-month-status="{{ item.month_status }}"
+       data-overdue="{{ '1' if item.is_overdue else '0' }}"
+       data-pending-amt="{{ item.pending_all or 0 }}">
     <div class="row-between">
       <div>
         <a href="/owner/tenants/{{ item.id }}" style="font-size:18px;font-weight:800;color:#0b2545;text-decoration:underline;">
@@ -116,11 +127,29 @@
 
     <div class="row-between">
       <div>
-        <div class="muted">{{ t('monthly_rent') }}: <strong style="color:#14202b;">₹{{ format_inr(item.monthly_rent) }}</strong></div>
+        <div class="muted">
+          {{ t('monthly_rent') }}:
+          {% if item.monthly_rent > 0 %}
+            <strong style="color:#14202b;">₹{{ format_inr(item.monthly_rent) }}</strong>
+          {% else %}
+            <span class="badge badge-rent_not_set">{{ t('rent_not_set') }}</span>
+          {% endif %}
+        </div>
         <div class="muted">
           {{ current_month }} {{ t('nav_payments') }}:
           <strong>₹{{ format_inr(item.paid_this_month) }}</strong>
           <span class="badge badge-{{ item.month_status }}">{{ t(item.month_status) }}</span>
+          {% if item.is_overdue %}
+            <span class="badge badge-overdue">{{ t('overdue') }}</span>
+          {% endif %}
+          {% if item.net_balance_due > 0 and item.month_status != 'rent_not_set' %}
+            &bull; {{ t('net_balance_due') }}: <strong>₹{{ format_inr(item.net_balance_due) }}</strong>
+          {% elif item.advance_balance > 0 %}
+            &bull; {{ t('advance') }}: <strong style="color:#137333;">₹{{ format_inr(item.advance_balance) }}</strong>
+          {% endif %}
+          {% if item.pending_all and item.pending_all > 0 %}
+            &bull; <a href="/owner/approvals" class="badge badge-pending">{{ t('pending_approval_amt') }}: ₹{{ format_inr(item.pending_all) }}</a>
+          {% endif %}
         </div>
       </div>
       <div class="inline-actions">
@@ -135,5 +164,15 @@
   </div>
   {% endfor %}
 </div>
+
+{% if total_pages and total_pages > 1 %}
+<div class="row-between card" style="margin-top:10px;">
+  <div class="muted">{{ 'पेज' if lang == 'hi' else 'Page' }} {{ page }} / {{ total_pages }} ({{ stats.total_tenants }})</div>
+  <div class="inline-actions">
+    {% if page > 1 %}<a class="btn btn-outline btn-sm" href="/owner?page={{ page - 1 }}&q={{ q }}&filter={{ f }}">&larr; {{ t('back') }}</a>{% endif %}
+    {% if page < total_pages %}<a class="btn btn-primary btn-sm" href="/owner?page={{ page + 1 }}&q={{ q }}&filter={{ f }}">{{ 'आगे' if lang == 'hi' else 'Next' }} &rarr;</a>{% endif %}
+  </div>
+</div>
+{% endif %}
 
 {% endblock %}

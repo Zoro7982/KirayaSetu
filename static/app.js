@@ -12,14 +12,22 @@
     return n < 10 ? "0" + n : String(n);
   }
 
-  // 1. Live 18-minute countdown timers
+  // 1. Authoritative deadline-based 18-minute countdown timers (E11)
   function tickCountdowns() {
-    var nodes = document.querySelectorAll("[data-countdown-sec]");
+    var nodes = document.querySelectorAll("[data-deadline-iso], [data-countdown-sec]");
+    var nowMs = Date.now();
     nodes.forEach(function (el) {
-      var sec = parseInt(el.getAttribute("data-countdown-sec"), 10);
-      if (isNaN(sec) || sec <= 0) {
-        el.textContent = el.getAttribute("data-locked-text") || "Locked";
-        el.className = "badge badge-rejected";
+      var deadlineAttr = el.getAttribute("data-deadline-iso");
+      var deadlineMs = deadlineAttr ? Date.parse(deadlineAttr) : NaN;
+      if (isNaN(deadlineMs)) {
+        var initSec = parseInt(el.getAttribute("data-countdown-sec") || "0", 10);
+        deadlineMs = nowMs + Math.max(0, initSec) * 1000;
+        el.setAttribute("data-deadline-iso", new Date(deadlineMs).toISOString());
+      }
+      var sec = Math.max(0, Math.floor((deadlineMs - nowMs) / 1000));
+      if (sec <= 0) {
+        el.textContent = el.getAttribute("data-locked-text") || "Edit window closed";
+        el.className = "badge badge-neutral";
         var targetId = el.getAttribute("data-edit-btn");
         if (targetId) {
           var btn = document.getElementById(targetId);
@@ -27,29 +35,35 @@
         }
         return;
       }
-      sec -= 1;
-      el.setAttribute("data-countdown-sec", String(sec));
       var m = Math.floor(sec / 60);
       var s = sec % 60;
       var prefix = el.getAttribute("data-prefix") || "";
       el.textContent = prefix + pad(m) + "m " + pad(s) + "s";
+      if (sec <= 60) {
+        el.style.borderColor = "#c5221f";
+        el.style.color = "#c5221f";
+      }
     });
   }
-  if (document.querySelector("[data-countdown-sec]")) {
+  if (document.querySelector("[data-deadline-iso], [data-countdown-sec]")) {
+    tickCountdowns();
     setInterval(tickCountdowns, 1000);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) tickCountdowns(); });
+    window.addEventListener("focus", tickCountdowns);
   }
 
-  // 2. Payment Mode Toggle (Cash removes/hides Txn ID + Screenshot; non-cash requires both)
+  // 2. Payment Mode Toggle (Cash / unselected hides Txn ID + Screenshot; non-cash requires both)
   function syncPaymentMode(selectEl) {
     var targetId = selectEl.getAttribute("data-txn-target");
     var box = document.getElementById(targetId);
     if (!box) return;
-    var isCash = selectEl.value === "cash";
+    var val = selectEl.value || "";
+    var hideTxn = val === "" || val === "cash";
     var txnInput = box.querySelector("[data-txn-id]");
     var ssInput = box.querySelector("[data-txn-ss]");
     var requireSs = selectEl.getAttribute("data-require-ss") !== "0";
 
-    if (isCash) {
+    if (hideTxn) {
       box.style.display = "none";
       if (txnInput) { txnInput.required = false; txnInput.disabled = true; setFieldMissingState(txnInput, false); }
       if (ssInput) { ssInput.required = false; ssInput.disabled = true; setFieldMissingState(ssInput, false); setFileMessage(ssInput, "", false); }
@@ -205,9 +219,14 @@
         var hay = card.getAttribute("data-search") || "";
         var okSearch = !q || hay.indexOf(q) !== -1;
         var okFilter = true;
+        var ms = card.getAttribute("data-month-status") || "";
         if (f === "pending") okFilter = card.getAttribute("data-approval") === "pending";
         else if (f === "owner_filled") okFilter = card.getAttribute("data-owner-filled") === "1";
-        else if (f === "unpaid") okFilter = card.getAttribute("data-month-status") !== "paid";
+        else if (f === "unpaid") okFilter = (ms === "unpaid" || ms === "partial");
+        else if (f === "rent_not_set") okFilter = ms === "rent_not_set";
+        else if (f === "paid") okFilter = (ms === "paid" || ms === "advance");
+        else if (f === "overdue") okFilter = card.getAttribute("data-overdue") === "1";
+        else if (f === "pending_payment") okFilter = Number(card.getAttribute("data-pending-amt") || "0") > 0;
 
         var vis = okSearch && okFilter;
         card.style.display = vis ? "" : "none";

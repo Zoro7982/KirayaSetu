@@ -44,6 +44,7 @@ from app.dependencies import (
     set_flash,
     set_lockout,
     set_session_cookies,
+    today_ist_iso,
 )
 from app.i18n import get_lang, id_type_label, payment_method_label, t
 from app.image_utils import process_id_upload
@@ -140,6 +141,32 @@ def _exc_bilingual(exc: Exception) -> Tuple[str, str]:
         return exc.message, exc.message_hi
     return str(exc), str(exc)
 
+
+async def _safe_rpc(fn_name: str, access_token: str, params: Dict[str, Any]) -> Any:
+    try:
+        return await db.rpc(fn_name, access_token, params)
+    except SupabaseError:
+        return None
+
+
+def _month_status_and_due(
+    rent: float,
+    approved_paid: float,
+    pending_amt: float,
+    arrears_prior: float = 0.0,
+    advance_prior: float = 0.0,
+) -> Tuple[str, float, float]:
+    """Compute (month_status, net_balance_due, advance_credit) using D04/D03/E19 rules."""
+    if rent <= 0:
+        return ("rent_not_set", max(0.0, arrears_prior), max(0.0, approved_paid + advance_prior - arrears_prior))
+    net_due = max(0.0, rent + arrears_prior - approved_paid - advance_prior)
+    adv = max(0.0, (approved_paid + advance_prior) - (rent + arrears_prior))
+    if net_due == 0:
+        return ("advance" if adv > 0 else "paid", 0.0, adv)
+    if (approved_paid + advance_prior) > 0:
+        return ("partial", net_due, 0.0)
+    return ("unpaid", net_due, 0.0)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 app = FastAPI(title="KirayaSetu", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
@@ -196,7 +223,7 @@ def render(
         "has_tenant_profile": False,
         "owner_approved": False,
         "impersonating": get_admin_backup(request),
-        "today": date.today().isoformat(),
+        "today": today_ist_iso(),
         "current_month": current_billing_month(),
     }
     if context:
@@ -1440,13 +1467,17 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
         except SupabaseError:
             return []
 
-    owners, tenants, members, payments, raw_lockouts = await asyncio.gather(
+    now_ist = today_ist_iso()
+    curr_month = current_billing_month()
+    owners, tenants, members, payments_raw, raw_lockouts, admin_summary = await asyncio.gather(
         db.select("owners", user.access_token, {"order": "created_at.desc"}),
         db.select("tenants", user.access_token, {"order": "created_at.desc"}),
         db.select("household_members", user.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
         db.select("payments", user.access_token, {"order": "created_at.desc", "limit": "500"}),
         _safe_lockouts(),
+        _safe_rpc("get_admin_overview_summary", user.access_token, {"p_month": curr_month}),
     )
+    payments = payments_raw or []
 
     owner_map = {o["id"]: o for o in owners}
     for ow in owners:
@@ -1592,6 +1623,18 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
         "deleted": "admin_deleted",
     }
 
+    if isinstance(admin_summary, dict) and "total_approved_payments_all_time" in admin_summary:
+        total_approved_payments = float(admin_summary.get("total_approved_payments_all_time") or 0)
+        admin_totals = admin_summary
+    else:
+        admin_totals = {
+            "total_approved_payments_all_time": total_approved_payments,
+            "total_approved_payments_month": total_approved_payments,
+            "total_pending_payments_all_time": sum(float(p.get("amount_paid") or 0) for p in payments if p.get("approval_status") == "pending"),
+            "total_reversed_payments_all_time": sum(float(p.get("amount_paid") or 0) for p in payments if p.get("approval_status") == "reversed"),
+            "as_of_ist": f"{now_ist}",
+        }
+
     return render(
         request,
         "admin/dashboard.html",
@@ -1616,6 +1659,7 @@ async def admin_dashboard(request: Request, tab: str = "all", owner_id: str = ""
             "tenants": [t for t in active_or_vacated_tenants if owner_map.get(t["owner_id"], {}).get("is_active", True)],
             "payments": payments,
             "total_approved_payments": total_approved_payments,
+            "admin_totals": admin_totals,
         },
     )
 
@@ -2225,22 +2269,15 @@ async def owner_dashboard(
 
     lang = user.lang
     month = current_billing_month()
-    tenants, payments, pending_members, pending_cash = await asyncio.gather(
-        db.select(
-            "tenants",
+    page = max(1, page)
+    limit = 50
+    offset = (page - 1) * limit
+
+    summary_rpc, pending_members, pending_cash = await asyncio.gather(
+        _safe_rpc(
+            "get_owner_monthly_summary",
             user.access_token,
-            {
-                "select": "*",
-                "owner_id": f"eq.{user.user_id}",
-                "is_active": "eq.true",
-                "lifecycle_status": "eq.active",
-                "order": "room_number.asc,created_at.desc",
-            },
-        ),
-        db.select(
-            "payments",
-            user.access_token,
-            {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{month}"},
+            {"p_month": month, "p_search": q.strip(), "p_status": filter.strip() or "all", "p_limit": limit, "p_offset": offset},
         ),
         db.select(
             "household_members",
@@ -2250,44 +2287,123 @@ async def owner_dashboard(
         db.select(
             "payments",
             user.access_token,
-            {"select": "id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
+            {"select": "id,amount_paid,tenant_id", "owner_id": f"eq.{user.user_id}", "approval_status": "eq.pending"},
         ),
     )
 
-    paid_by_tenant: Dict[str, float] = {}
-    for p in payments:
-        if p.get("approval_status") == "approved":
+    if isinstance(summary_rpc, dict) and isinstance(summary_rpc.get("totals"), dict):
+        totals = summary_rpc["totals"]
+        rows = summary_rpc.get("tenants") or []
+        enriched: List[Dict[str, Any]] = []
+        vacate_alerts: List[Dict[str, Any]] = []
+        pending_tenant_reviews = 0
+        for item in rows:
+            item["monthly_rent"] = float(item.get("effective_rent_today") if item.get("effective_rent_today") is not None else item.get("curr_rent") or 0)
+            item["paid_this_month"] = float(item.get("paid_curr") or 0)
+            item["pending_curr"] = float(item.get("pending_curr") or 0)
+            item["pending_all"] = float(item.get("pending_all") or 0)
+            item["net_balance_due"] = float(item.get("net_balance_due") or 0)
+            item["advance_balance"] = float(item.get("advance_balance") or 0)
+            item["arrears_prior"] = float(item.get("arrears_prior") or 0)
+            item["month_status"] = str(item.get("month_status") or "rent_not_set")
+            if item.get("approval_status") == "pending":
+                pending_tenant_reviews += 1
+            if item.get("vacate_date"):
+                vacate_alerts.append(item)
+            enriched.append(item)
+        total_tenants = int(totals.get("active_tenants") or 0)
+        pending_approvals = len(pending_members) + int(totals.get("pending_payments_count") or len(pending_cash)) + pending_tenant_reviews
+        total_matched = int(summary_rpc.get("total_matched") or len(enriched))
+        stats_ctx = {
+            "total_tenants": total_tenants,
+            "pending_approvals": pending_approvals,
+            "collected_month": float(totals.get("total_approved_collected_month") or 0),
+            "expected_month": float(totals.get("total_expected_month") or 0),
+            "pending_month": float(totals.get("total_pending_month") or 0),
+            "pending_all": float(totals.get("total_pending_all") or 0),
+            "total_outstanding": float(totals.get("total_outstanding") or 0),
+            "total_advance": float(totals.get("total_advance_credit") or 0),
+            "overdue_count": int(totals.get("overdue_count") or 0),
+            "rent_not_set_count": int(totals.get("rent_not_set_count") or 0),
+            "as_of_ist": str(summary_rpc.get("as_of_ist") or today_ist_iso()),
+        }
+    else:
+        tenants, payments = await asyncio.gather(
+            db.select(
+                "tenants",
+                user.access_token,
+                {
+                    "select": "*",
+                    "owner_id": f"eq.{user.user_id}",
+                    "is_active": "eq.true",
+                    "lifecycle_status": "eq.active",
+                    "order": "room_number.asc,created_at.desc",
+                },
+            ),
+            db.select(
+                "payments",
+                user.access_token,
+                {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{month}"},
+            ),
+        )
+        paid_by_tenant: Dict[str, float] = {}
+        pending_by_tenant: Dict[str, float] = {}
+        for p in payments:
             tid = p["tenant_id"]
-            paid_by_tenant[tid] = paid_by_tenant.get(tid, 0.0) + float(p["amount_paid"])
+            if p.get("approval_status") == "approved":
+                paid_by_tenant[tid] = paid_by_tenant.get(tid, 0.0) + float(p["amount_paid"])
+            elif p.get("approval_status") == "pending":
+                pending_by_tenant[tid] = pending_by_tenant.get(tid, 0.0) + float(p["amount_paid"])
 
-    expected_month = 0.0
-    collected_month = 0.0
-    pending_approvals = len(pending_members) + len(pending_cash)
-    enriched: List[Dict[str, Any]] = []
-    vacate_alerts: List[Dict[str, Any]] = []
-
-    for item in tenants:
-        rent = float(item.get("monthly_rent") or 0)
-        paid = paid_by_tenant.get(item["id"], 0.0)
-        expected_month += rent
-        collected_month += paid
-        if item.get("approval_status") == "pending":
-            pending_approvals += 1
-        if item.get("vacate_date"):
-            vacate_alerts.append(item)
-
-        if rent <= 0 and paid <= 0:
-            m_status = "unpaid"
-        elif paid >= rent and rent > 0:
-            m_status = "paid"
-        elif paid > 0:
-            m_status = "partial"
-        else:
-            m_status = "unpaid"
-
-        item["paid_this_month"] = paid
-        item["month_status"] = m_status
-        enriched.append(item)
+        expected_month = 0.0
+        collected_month = 0.0
+        pending_month_sum = 0.0
+        total_outstanding = 0.0
+        total_advance = 0.0
+        rent_not_set_count = 0
+        pending_approvals = len(pending_members) + len(pending_cash)
+        enriched = []
+        vacate_alerts = []
+        for item in tenants:
+            rent = float(item.get("monthly_rent") or 0)
+            paid = paid_by_tenant.get(item["id"], 0.0)
+            pend = pending_by_tenant.get(item["id"], 0.0)
+            expected_month += rent
+            collected_month += paid
+            pending_month_sum += pend
+            if item.get("approval_status") == "pending":
+                pending_approvals += 1
+            if item.get("vacate_date"):
+                vacate_alerts.append(item)
+            m_status, net_due, adv = _month_status_and_due(rent, paid, pend)
+            if m_status == "rent_not_set":
+                rent_not_set_count += 1
+            total_outstanding += net_due
+            total_advance += adv
+            item["paid_this_month"] = paid
+            item["pending_curr"] = pend
+            item["pending_all"] = pend
+            item["net_balance_due"] = net_due
+            item["advance_balance"] = adv
+            item["arrears_prior"] = 0.0
+            item["month_status"] = m_status
+            item["is_overdue"] = False
+            enriched.append(item)
+        total_tenants = len(tenants)
+        total_matched = len(enriched)
+        stats_ctx = {
+            "total_tenants": total_tenants,
+            "pending_approvals": pending_approvals,
+            "collected_month": collected_month,
+            "expected_month": expected_month,
+            "pending_month": pending_month_sum,
+            "pending_all": pending_month_sum,
+            "total_outstanding": total_outstanding,
+            "total_advance": total_advance,
+            "overdue_count": 0,
+            "rent_not_set_count": rent_not_set_count,
+            "as_of_ist": today_ist_iso(),
+        }
 
     return render(
         request,
@@ -2302,14 +2418,11 @@ async def owner_dashboard(
             "owner": owner,
             "tenants": enriched,
             "vacate_alerts": vacate_alerts,
-            "stats": {
-                "total_tenants": len(tenants),
-                "pending_approvals": pending_approvals,
-                "collected_month": collected_month,
-                "expected_month": expected_month,
-            },
+            "stats": stats_ctx,
             "q": q,
             "f": filter,
+            "page": page,
+            "total_pages": max(1, math.ceil(total_matched / limit)) if total_matched else 1,
         },
     )
 
@@ -2414,7 +2527,7 @@ async def owner_create_tenant(request: Request):
         "rent_due_day": rent_due_day,
         "approval_status": "approved",
         "approved_by": user.user_id,
-        "move_in_date": move_in_date or date.today().isoformat(),
+        "move_in_date": move_in_date or today_ist_iso(),
     }
 
     try:
@@ -2476,7 +2589,7 @@ async def owner_create_tenant(request: Request):
 
 
 @app.get("/owner/tenants/{tenant_id}", response_class=HTMLResponse)
-async def owner_tenant_detail(request: Request, tenant_id: str):
+async def owner_tenant_detail(request: Request, tenant_id: str, page: int = 1):
     user, owner = await _require_owner_profile(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
@@ -2487,7 +2600,12 @@ async def owner_tenant_detail(request: Request, tenant_id: str):
     if not tenant or tenant.get("lifecycle_status") == "deleted":
         return redirect_with_flash("/owner", "error", "Tenant not found.", "किरायेदार नहीं मिला।", user)
 
-    members, rent_history, payments, badge = await asyncio.gather(
+    page = max(1, page)
+    p_limit = 25
+    p_offset = (page - 1) * p_limit
+    month = current_billing_month()
+
+    members, rent_history, payments_page_rpc, badge, ledger_rpc = await asyncio.gather(
         db.select(
             "household_members",
             user.access_token,
@@ -2496,15 +2614,47 @@ async def owner_tenant_detail(request: Request, tenant_id: str):
         db.select(
             "rent_history",
             user.access_token,
-            {"tenant_id": f"eq.{tenant_id}", "order": "created_at.desc", "limit": "20"},
+            {"tenant_id": f"eq.{tenant_id}", "order": "effective_from.desc,created_at.desc", "limit": "20"},
         ),
-        db.select(
+        _safe_rpc("get_payments_page", user.access_token, {"p_tenant_id": tenant_id, "p_limit": p_limit, "p_offset": p_offset}),
+        _owner_pending_count(user),
+        _safe_rpc("get_tenant_ledger", user.access_token, {"p_tenant_id": tenant_id, "p_month": month}),
+    )
+
+    if isinstance(payments_page_rpc, dict) and "payments" in payments_page_rpc:
+        payments = payments_page_rpc.get("payments") or []
+        payments_total = int(payments_page_rpc.get("total_count") or len(payments))
+    else:
+        payments = await db.select(
             "payments",
             user.access_token,
-            {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": "36"},
-        ),
-        _owner_pending_count(user),
-    )
+            {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": str(p_limit)},
+        )
+        payments_total = len(payments)
+
+    if isinstance(ledger_rpc, dict) and "net_balance_due" in ledger_rpc:
+        ledger = ledger_rpc
+    else:
+        rent_v = float(tenant.get("monthly_rent") or 0)
+        paid_c = sum(float(p["amount_paid"]) for p in payments if p.get("billing_month") == month and p.get("approval_status") == "approved")
+        pend_c = sum(float(p["amount_paid"]) for p in payments if p.get("billing_month") == month and p.get("approval_status") == "pending")
+        st_m, net_due, adv = _month_status_and_due(rent_v, paid_c, pend_c)
+        ledger = {
+            "billing_month": month,
+            "rent_status": "not_set" if rent_v <= 0 else "set",
+            "current_month_rent": rent_v,
+            "effective_rent_today": rent_v,
+            "arrears_prior": 0.0,
+            "current_month_approved_paid": paid_c,
+            "current_month_pending": pend_c,
+            "net_balance_due": net_due,
+            "advance_balance": adv,
+            "month_status": st_m,
+            "is_overdue": False,
+            "as_of_ist": today_ist_iso(),
+        }
+
+    suggested_amount = int(round(float(ledger.get("net_balance_due") or 0))) if float(ledger.get("net_balance_due") or 0) > 0 else ""
 
     return render(
         request,
@@ -2520,6 +2670,11 @@ async def owner_tenant_detail(request: Request, tenant_id: str):
             "members": members,
             "rent_history": rent_history,
             "payments": payments,
+            "payments_page": page,
+            "payments_total": payments_total,
+            "payments_total_pages": max(1, math.ceil(payments_total / p_limit)) if payments_total else 1,
+            "ledger": ledger,
+            "suggested_amount": suggested_amount,
         },
     )
 
@@ -2655,12 +2810,13 @@ async def owner_set_rent(
             {
                 "p_tenant_id": tenant_id,
                 "p_new_rent": rent_int,
-                "p_effective_from": effective_from.strip() or date.today().isoformat(),
+                "p_effective_from": effective_from.strip() or today_ist_iso(),
                 "p_reason": reason.strip(),
             },
         )
     except (SupabaseError, ValueError) as exc:
-        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", str(exc), str(exc), user)
+        m_en, m_hi = _exc_bilingual(exc)
+        return redirect_with_flash(f"/owner/tenants/{tenant_id}", "error", m_en, m_hi, user)
 
     return redirect_with_flash(
         f"/owner/tenants/{tenant_id}",
@@ -2793,7 +2949,7 @@ async def owner_log_tenant_payment(
     tenant_id: str,
     billing_month: str = Form(...),
     amount_paid: str = Form(...),
-    payment_method: str = Form("cash"),
+    payment_method: str = Form(""),
     payment_date: str = Form(""),
     transaction_id: str = Form(""),
     screenshot_file: Optional[UploadFile] = File(None),
@@ -2803,6 +2959,8 @@ async def owner_log_tenant_payment(
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
     try:
+        if payment_method not in ("cash", "upi", "bank_transfer", "other"):
+            return redirect_with_flash(f"/owner/tenants/{tenant_id}#log-payment", "error", "Please select a payment mode.", "कृपया भुगतान का तरीका चुनें।", user)
         paid_int = parse_whole_number(amount_paid, "Amount paid", minimum=1)
         tenant, err_resp = await _active_tenant_or_flash(user, tenant_id, f"/owner/tenants/{tenant_id}")
         if err_resp or not tenant:
@@ -2825,7 +2983,7 @@ async def owner_log_tenant_payment(
                 "expected_rent": int(float(tenant.get("monthly_rent") or 0)),
                 "amount_paid": paid_int,
                 "payment_method": payment_method,
-                "payment_date": payment_date.strip() or date.today().isoformat(),
+                "payment_date": payment_date.strip() or today_ist_iso(),
                 "transaction_id": txn_id,
                 "screenshot_path": ss_path,
                 "reference_note": reference_note.strip(),
@@ -2982,8 +3140,11 @@ async def owner_review_payment(
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
     target = safe_local_redirect(redirect_to, "/owner/approvals", ("/owner",))
+    clean_note = note.strip()
+    if decision == "reject" and not clean_note:
+        return redirect_with_flash(target, "error", "Please enter a reason before rejecting a payment.", "भुगतान अस्वीकार करने से पहले कारण लिखना जरूरी है।", user)
     try:
-        await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": note.strip()})
+        await db.rpc("owner_review_payment", user.access_token, {"p_payment_id": payment_id, "p_decision": decision, "p_note": clean_note})
     except SupabaseError as exc:
         return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
     msg_en = "Payment approved!" if decision == "approve" else "Payment rejected."
@@ -2991,36 +3152,47 @@ async def owner_review_payment(
     return redirect_with_flash(target, "success", msg_en, msg_hi, user)
 
 
-@app.post("/owner/payments/{payment_id}/update")
-async def owner_update_payment(
+@app.post("/owner/payments/{payment_id}/reverse")
+async def owner_reverse_payment(
     request: Request,
     payment_id: str,
-    amount_paid: str = Form(...),
-    payment_method: str = Form("cash"),
+    reason: str = Form(...),
     redirect_to: str = Form("/owner/payments"),
 ):
     user, owner = await _require_owner_profile(request)
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
     target = safe_local_redirect(redirect_to, "/owner/payments", ("/owner",))
+    clean_reason = reason.strip()
+    if not clean_reason:
+        return redirect_with_flash(target, "error", "Please enter a reason before reversing a payment.", "भुगतान निरस्त करने से पहले कारण लिखना जरूरी है।", user)
     try:
-        p_row = await db.select("payments", user.access_token, {"id": f"eq.{payment_id}", "select": "id,tenant_id"}, single=True)
-        if p_row and p_row.get("tenant_id"):
-            _, err_resp = await _active_tenant_or_flash(user, p_row["tenant_id"], target)
-            if err_resp:
-                return err_resp
-        paid_int = parse_whole_number(amount_paid, "Amount paid", minimum=1)
-        await db.update(
-            "payments",
-            user.access_token,
-            {"id": f"eq.{payment_id}"},
-            {"amount_paid": paid_int, "payment_method": payment_method},
-            returning=False,
-        )
-    except (SupabaseError, ValueError) as exc:
-        m_en, m_hi = _exc_bilingual(exc)
-        return redirect_with_flash(target, "error", m_en, m_hi, user)
-    return redirect_with_flash(target, "success", "Payment updated by Owner!", "भुगतान अपडेट हो गया!", user)
+        await db.rpc("owner_reverse_payment", user.access_token, {"p_payment_id": payment_id, "p_reason": clean_reason})
+    except SupabaseError as exc:
+        return redirect_with_flash(target, "error", exc.message, exc.message_hi, user)
+    return redirect_with_flash(target, "success", "Payment reversed with audit log!", "भुगतान कारण सहित निरस्त हो गया!", user)
+
+
+@app.post("/owner/payments/{payment_id}/update")
+async def owner_update_payment(
+    request: Request,
+    payment_id: str,
+    amount_paid: str = Form(""),
+    payment_method: str = Form(""),
+    redirect_to: str = Form("/owner/payments"),
+):
+    """Silent owner payment edits are disabled (K03): reject pending or reverse approved payments with a reason."""
+    user, owner = await _require_owner_profile(request)
+    if not user or not owner or owner.get("approval_status") != "approved":
+        return RedirectResponse(url="/login", status_code=303)
+    target = safe_local_redirect(redirect_to, "/owner/payments", ("/owner",))
+    return redirect_with_flash(
+        target,
+        "error",
+        "Payments cannot be edited silently. Reject pending or reverse approved payments with a reason.",
+        "भुगतान को चुपचाप बदला नहीं जा सकता। लंबित भुगतान को अस्वीकार करें या मंज़ूर भुगतान को कारण सहित निरस्त करें।",
+        user,
+    )
 
 
 @app.get("/owner/approvals", response_class=HTMLResponse)
@@ -3078,52 +3250,109 @@ async def owner_approvals_page(request: Request):
 
 
 @app.get("/owner/payments", response_class=HTMLResponse)
-async def owner_payments_page(request: Request, month: str = ""):
+async def owner_payments_page(
+    request: Request,
+    month: str = "",
+    status: str = "all",
+    q: str = "",
+    page: int = 1,
+):
     user, owner = await _require_owner_profile(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
     if not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/owner", status_code=303)
     billing_month = month.strip() or current_billing_month()
+    page = max(1, page)
+    p_limit = 25
+    p_offset = (page - 1) * p_limit
 
-    tenants, payments = await asyncio.gather(
-        db.select(
-            "tenants",
+    summary_rpc, payments_page_rpc, badge = await asyncio.gather(
+        _safe_rpc(
+            "get_owner_monthly_summary",
             user.access_token,
-            {"select": "id,full_name,room_number,tenant_code,monthly_rent", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,full_name.asc"},
+            {"p_month": billing_month, "p_search": q.strip(), "p_status": status.strip() or "all", "p_limit": 100, "p_offset": 0},
         ),
-        db.select(
+        _safe_rpc(
+            "get_payments_page",
+            user.access_token,
+            {"p_month": billing_month, "p_status": status.strip() or "all", "p_search": q.strip(), "p_limit": p_limit, "p_offset": p_offset},
+        ),
+        _owner_pending_count(user),
+    )
+
+    if isinstance(summary_rpc, dict) and isinstance(summary_rpc.get("totals"), dict):
+        totals = summary_rpc["totals"]
+        summaries: List[Dict[str, Any]] = []
+        for item in summary_rpc.get("tenants") or []:
+            item["monthly_rent"] = float(item.get("curr_rent") or 0)
+            item["paid"] = float(item.get("paid_curr") or 0)
+            item["pending_cash"] = float(item.get("pending_curr") or 0)
+            item["net_balance_due"] = float(item.get("net_balance_due") or 0)
+            item["advance_balance"] = float(item.get("advance_balance") or 0)
+            item["arrears_prior"] = float(item.get("arrears_prior") or 0)
+            item["status"] = str(item.get("month_status") or "rent_not_set")
+            summaries.append(item)
+        total_expected = float(totals.get("total_expected_month") or 0)
+        total_collected = float(totals.get("total_approved_collected_month") or 0)
+        total_pending_month = float(totals.get("total_pending_month") or 0)
+        total_outstanding = float(totals.get("total_outstanding") or 0)
+        total_advance = float(totals.get("total_advance_credit") or 0)
+        as_of_ist = str(summary_rpc.get("as_of_ist") or today_ist_iso())
+    else:
+        tenants, raw_pays = await asyncio.gather(
+            db.select(
+                "tenants",
+                user.access_token,
+                {"select": "id,full_name,room_number,tenant_code,monthly_rent", "owner_id": f"eq.{user.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,full_name.asc"},
+            ),
+            db.select(
+                "payments",
+                user.access_token,
+                {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{billing_month}"},
+            ),
+        )
+        paid_map: Dict[str, float] = {}
+        pending_map: Dict[str, float] = {}
+        for p in raw_pays:
+            if p.get("approval_status") == "approved":
+                paid_map[p["tenant_id"]] = paid_map.get(p["tenant_id"], 0.0) + float(p["amount_paid"])
+            elif p.get("approval_status") == "pending":
+                pending_map[p["tenant_id"]] = pending_map.get(p["tenant_id"], 0.0) + float(p["amount_paid"])
+        total_expected = 0.0
+        total_collected = 0.0
+        total_pending_month = 0.0
+        total_outstanding = 0.0
+        total_advance = 0.0
+        summaries = []
+        for item in tenants:
+            rent = float(item.get("monthly_rent") or 0)
+            paid = paid_map.get(item["id"], 0.0)
+            p_cash = pending_map.get(item["id"], 0.0)
+            st, net_due, adv = _month_status_and_due(rent, paid, p_cash)
+            total_expected += rent
+            total_collected += paid
+            total_pending_month += p_cash
+            total_outstanding += net_due
+            total_advance += adv
+            summaries.append({**item, "paid": paid, "pending_cash": p_cash, "net_balance_due": net_due, "advance_balance": adv, "arrears_prior": 0.0, "status": st})
+        as_of_ist = today_ist_iso()
+
+    if isinstance(payments_page_rpc, dict) and "payments" in payments_page_rpc:
+        month_payments = payments_page_rpc.get("payments") or []
+        payments_total = int(payments_page_rpc.get("total_count") or len(month_payments))
+    else:
+        month_payments = await db.select(
             "payments",
             user.access_token,
-            {"select": "tenant_id,amount_paid,approval_status", "owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{billing_month}"},
-        ),
-    )
-    paid_map: Dict[str, float] = {}
-    pending_cash_map: Dict[str, float] = {}
-    for p in payments:
-        if p.get("approval_status") == "approved":
-            paid_map[p["tenant_id"]] = paid_map.get(p["tenant_id"], 0.0) + float(p["amount_paid"])
-        elif p.get("approval_status") == "pending":
-            pending_cash_map[p["tenant_id"]] = pending_cash_map.get(p["tenant_id"], 0.0) + float(p["amount_paid"])
+            {"owner_id": f"eq.{user.user_id}", "billing_month": f"eq.{billing_month}", "order": "created_at.desc", "limit": str(p_limit)},
+        )
+        t_lookup = {s["id"]: s for s in summaries}
+        for mp in month_payments:
+            mp["tenant_name"] = t_lookup.get(mp.get("tenant_id", ""), {}).get("full_name", "-")
+            mp["tenant_room"] = t_lookup.get(mp.get("tenant_id", ""), {}).get("room_number", "")
+        payments_total = len(month_payments)
 
-    total_expected = 0.0
-    total_collected = 0.0
-    summaries: List[Dict[str, Any]] = []
-    for item in tenants:
-        rent = float(item.get("monthly_rent") or 0)
-        paid = paid_map.get(item["id"], 0.0)
-        p_cash = pending_cash_map.get(item["id"], 0.0)
-        total_expected += rent
-        total_collected += paid
-        if paid >= rent and rent > 0:
-            st = "paid"
-        elif paid > 0:
-            st = "partial"
-        else:
-            st = "unpaid"
-        summaries.append({**item, "paid": paid, "pending_cash": p_cash, "status": st})
-
-    badge = await _owner_pending_count(user)
     return render(
         request,
         "owner/payments.html",
@@ -3135,9 +3364,19 @@ async def owner_payments_page(request: Request, month: str = ""):
             "nav_badge": badge,
             "owner_approved": True,
             "billing_month": billing_month,
+            "filter_status": status,
+            "q": q,
             "total_expected": total_expected,
             "total_collected": total_collected,
+            "total_pending_month": total_pending_month,
+            "total_outstanding": total_outstanding,
+            "total_advance": total_advance,
+            "as_of_ist": as_of_ist,
             "tenant_summaries": summaries,
+            "month_payments": month_payments,
+            "payments_page": page,
+            "payments_total": payments_total,
+            "payments_total_pages": max(1, math.ceil(payments_total / p_limit)) if payments_total else 1,
         },
     )
 
@@ -3148,7 +3387,8 @@ async def owner_payments_quick_log(
     tenant_id: str = Form(...),
     billing_month: str = Form(...),
     amount_paid: str = Form(...),
-    payment_method: str = Form("cash"),
+    payment_method: str = Form(""),
+    payment_date: str = Form(""),
     transaction_id: str = Form(""),
     screenshot_file: Optional[UploadFile] = File(None),
     reference_note: str = Form(""),
@@ -3157,6 +3397,8 @@ async def owner_payments_quick_log(
     if not user or not owner or owner.get("approval_status") != "approved":
         return RedirectResponse(url="/login", status_code=303)
     try:
+        if payment_method not in ("cash", "upi", "bank_transfer", "other"):
+            return redirect_with_flash(f"/owner/payments?month={billing_month}", "error", "Please select a payment mode.", "कृपया भुगतान का तरीका चुनें।", user)
         paid_int = parse_whole_number(amount_paid, "Amount paid", minimum=1)
         tenant, err_resp = await _active_tenant_or_flash(user, tenant_id, f"/owner/payments?month={billing_month}")
         if err_resp or not tenant:
@@ -3178,7 +3420,7 @@ async def owner_payments_quick_log(
                 "expected_rent": int(float(tenant.get("monthly_rent") or 0)),
                 "amount_paid": paid_int,
                 "payment_method": payment_method,
-                "payment_date": date.today().isoformat(),
+                "payment_date": payment_date.strip() or today_ist_iso(),
                 "transaction_id": txn_id,
                 "screenshot_path": ss_path,
                 "reference_note": reference_note.strip(),
@@ -3342,7 +3584,7 @@ async def tenant_dashboard(request: Request):
         )
 
     month = current_billing_month()
-    unread_notifications, payments = await asyncio.gather(
+    unread_notifications, payments, ledger_rpc = await asyncio.gather(
         db.select(
             "notifications",
             user.access_token,
@@ -3353,16 +3595,33 @@ async def tenant_dashboard(request: Request):
             user.access_token,
             {"tenant_id": f"eq.{tenant['id']}", "billing_month": f"eq.{month}", "select": "amount_paid,approval_status"},
         ),
+        _safe_rpc("get_tenant_ledger", user.access_token, {"p_tenant_id": tenant["id"], "p_month": month}),
     )
-    paid_this_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "approved")
-    pending_cash_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "pending")
-    rent = float(tenant.get("monthly_rent") or 0)
-    if paid_this_month >= rent and rent > 0:
-        month_status = "paid"
-    elif paid_this_month > 0:
-        month_status = "partial"
+    if isinstance(ledger_rpc, dict) and "net_balance_due" in ledger_rpc:
+        ledger = ledger_rpc
+        paid_this_month = float(ledger.get("current_month_approved_paid") or 0)
+        pending_cash_month = float(ledger.get("total_pending_all") or ledger.get("current_month_pending") or 0)
+        month_status = str(ledger.get("month_status") or "rent_not_set")
     else:
-        month_status = "unpaid"
+        paid_this_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "approved")
+        pending_cash_month = sum(float(p["amount_paid"]) for p in payments if p.get("approval_status") == "pending")
+        rent = float(tenant.get("monthly_rent") or 0)
+        month_status, net_due, adv = _month_status_and_due(rent, paid_this_month, pending_cash_month)
+        ledger = {
+            "billing_month": month,
+            "rent_status": "not_set" if rent <= 0 else "set",
+            "current_month_rent": rent,
+            "effective_rent_today": rent,
+            "arrears_prior": 0.0,
+            "current_month_approved_paid": paid_this_month,
+            "current_month_pending": pending_cash_month,
+            "total_pending_all": pending_cash_month,
+            "net_balance_due": net_due,
+            "advance_balance": adv,
+            "month_status": month_status,
+            "is_overdue": False,
+            "as_of_ist": today_ist_iso(),
+        }
 
     return render(
         request,
@@ -3380,6 +3639,7 @@ async def tenant_dashboard(request: Request):
             "paid_this_month": paid_this_month,
             "pending_cash_month": pending_cash_month,
             "month_status": month_status,
+            "ledger": ledger,
         },
     )
 
@@ -3700,7 +3960,13 @@ async def tenant_request_remove_member(request: Request, member_id: str):
 
 
 @app.get("/tenant/payments", response_class=HTMLResponse)
-async def tenant_payments_page(request: Request):
+async def tenant_payments_page(
+    request: Request,
+    page: int = 1,
+    month: str = "",
+    status: str = "all",
+    replaces: str = "",
+):
     user = await _require_tenant(request)
     if not user:
         return RedirectResponse(url="/login", status_code=303)
@@ -3708,14 +3974,57 @@ async def tenant_payments_page(request: Request):
     if not tenant:
         return RedirectResponse(url="/tenant", status_code=303)
 
-    payments = await db.select(
-        "payments",
-        user.access_token,
-        {"tenant_id": f"eq.{tenant['id']}", "order": "created_at.desc", "limit": "50"},
+    page = max(1, page)
+    p_limit = 25
+    p_offset = (page - 1) * p_limit
+    curr_m = current_billing_month()
+
+    payments_page_rpc, ledger_rpc = await asyncio.gather(
+        _safe_rpc(
+            "get_payments_page",
+            user.access_token,
+            {"p_tenant_id": tenant["id"], "p_month": month.strip() or None, "p_status": status.strip() or "all", "p_limit": p_limit, "p_offset": p_offset},
+        ),
+        _safe_rpc("get_tenant_ledger", user.access_token, {"p_tenant_id": tenant["id"], "p_month": month.strip() or curr_m}),
     )
+
+    if isinstance(payments_page_rpc, dict) and "payments" in payments_page_rpc:
+        payments = payments_page_rpc.get("payments") or []
+        payments_total = int(payments_page_rpc.get("total_count") or len(payments))
+    else:
+        payments = await db.select(
+            "payments",
+            user.access_token,
+            {"tenant_id": f"eq.{tenant['id']}", "order": "created_at.desc", "limit": str(p_limit)},
+        )
+        payments_total = len(payments)
+
     for p in payments:
         p["seconds_remaining"] = payment_seconds_remaining(p)
-        p["can_edit"] = can_edit_payment(p, "tenant", user.user_id) and p.get("approval_status") != "rejected"
+        p["can_edit"] = can_edit_payment(p, "tenant", user.user_id)
+
+    if isinstance(ledger_rpc, dict) and "net_balance_due" in ledger_rpc:
+        ledger = ledger_rpc
+    else:
+        rent_v = float(tenant.get("monthly_rent") or 0)
+        paid_c = sum(float(p["amount_paid"]) for p in payments if p.get("billing_month") == curr_m and p.get("approval_status") == "approved")
+        pend_c = sum(float(p["amount_paid"]) for p in payments if p.get("billing_month") == curr_m and p.get("approval_status") == "pending")
+        st_m, net_due, adv = _month_status_and_due(rent_v, paid_c, pend_c)
+        ledger = {
+            "billing_month": curr_m,
+            "rent_status": "not_set" if rent_v <= 0 else "set",
+            "current_month_rent": rent_v,
+            "effective_rent_today": rent_v,
+            "arrears_prior": 0.0,
+            "current_month_approved_paid": paid_c,
+            "current_month_pending": pend_c,
+            "net_balance_due": net_due,
+            "advance_balance": adv,
+            "month_status": st_m,
+            "as_of_ist": today_ist_iso(),
+        }
+
+    suggested_amount = int(round(float(ledger.get("net_balance_due") or 0))) if float(ledger.get("net_balance_due") or 0) > 0 else ""
 
     return render(
         request,
@@ -3729,6 +4038,14 @@ async def tenant_payments_page(request: Request):
             "has_tenant_profile": True,
             "tenant": tenant,
             "payments": payments,
+            "payments_page": page,
+            "payments_total": payments_total,
+            "payments_total_pages": max(1, math.ceil(payments_total / p_limit)) if payments_total else 1,
+            "filter_month": month,
+            "filter_status": status,
+            "replaces_id": replaces.strip(),
+            "ledger": ledger,
+            "suggested_amount": suggested_amount,
         },
     )
 
@@ -3738,11 +4055,12 @@ async def tenant_log_payment(
     request: Request,
     billing_month: str = Form(...),
     amount_paid: str = Form(...),
-    payment_method: str = Form("cash"),
+    payment_method: str = Form(""),
     payment_date: str = Form(""),
     transaction_id: str = Form(""),
     screenshot_file: Optional[UploadFile] = File(None),
     reference_note: str = Form(""),
+    replaces_payment_id: str = Form(""),
 ):
     user = await _require_tenant(request)
     if not user:
@@ -3752,6 +4070,8 @@ async def tenant_log_payment(
         return RedirectResponse(url="/tenant", status_code=303)
 
     try:
+        if payment_method not in ("cash", "upi", "bank_transfer", "other"):
+            return redirect_with_flash("/tenant/payments", "error", "Please select a payment mode.", "कृपया भुगतान का तरीका चुनें।", user)
         paid_int = parse_whole_number(amount_paid, "Amount paid", minimum=1)
         if payment_method == "cash":
             txn_id = ""
@@ -3766,24 +4086,24 @@ async def tenant_log_payment(
             if not ss_path:
                 return redirect_with_flash("/tenant/payments", "error", "Payment screenshot is required.", "भुगतान स्क्रीनशॉट जरूरी है।", user)
 
-        await db.insert(
-            "payments",
-            user.access_token,
-            {
-                "tenant_id": tenant["id"],
-                "owner_id": tenant["owner_id"],
-                "billing_month": billing_month.strip(),
-                "expected_rent": int(float(tenant.get("monthly_rent") or 0)),
-                "amount_paid": paid_int,
-                "payment_method": payment_method,
-                "payment_date": payment_date.strip() or date.today().isoformat(),
-                "transaction_id": txn_id,
-                "screenshot_path": ss_path,
-                "reference_note": reference_note.strip(),
-                "logged_by_user_id": user.user_id,
-                "logged_by_role": "tenant",
-            },
-        )
+        insert_payload: Dict[str, Any] = {
+            "tenant_id": tenant["id"],
+            "owner_id": tenant["owner_id"],
+            "billing_month": billing_month.strip(),
+            "expected_rent": int(float(tenant.get("monthly_rent") or 0)),
+            "amount_paid": paid_int,
+            "payment_method": payment_method,
+            "payment_date": payment_date.strip() or today_ist_iso(),
+            "transaction_id": txn_id,
+            "screenshot_path": ss_path,
+            "reference_note": reference_note.strip(),
+            "logged_by_user_id": user.user_id,
+            "logged_by_role": "tenant",
+        }
+        if replaces_payment_id.strip():
+            insert_payload["replaces_payment_id"] = replaces_payment_id.strip()
+
+        await db.insert("payments", user.access_token, insert_payload)
     except (SupabaseError, ValueError) as exc:
         m_en, m_hi = _exc_bilingual(exc)
         return redirect_with_flash("/tenant/payments", "error", m_en, m_hi, user)
@@ -3967,3 +4287,46 @@ async def tenant_delete_unapproved_profile(request: Request):
     )
     clear_session_cookies(resp)
     return resp
+
+
+@app.get("/payments/{payment_id}", response_class=HTMLResponse)
+async def payment_receipt_detail(request: Request, payment_id: str):
+    """Bilingual receipt & immutable payment event history view (E15, K03)."""
+    user = await get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+
+    payment = await db.select("payments", user.access_token, {"id": f"eq.{payment_id}"}, single=True)
+    if not payment:
+        fallback = "/owner/payments" if user.role == "owner" else ("/admin" if user.role == "admin" else "/tenant/payments")
+        return redirect_with_flash(fallback, "error", "Payment record not found.", "भुगतान रिकॉर्ड नहीं मिला।", user)
+
+    tenant, owner, events = await asyncio.gather(
+        db.select("tenants", user.access_token, {"id": f"eq.{payment['tenant_id']}"}, single=True),
+        db.select("owners", user.access_token, {"id": f"eq.{payment['owner_id']}"}, single=True),
+        db.select("payment_events", user.access_token, {"payment_id": f"eq.{payment_id}", "order": "created_at.asc"}),
+    )
+
+    back_url = (
+        f"/owner/tenants/{payment['tenant_id']}#log-payment"
+        if user.role == "owner"
+        else ("/admin" if user.role == "admin" else "/tenant/payments")
+    )
+
+    return render(
+        request,
+        "payment_detail.html",
+        user,
+        user.lang,
+        {
+            "page_title": t("view_receipt", user.lang),
+            "active_nav": "payments",
+            "has_tenant_profile": user.role == "tenant",
+            "owner_approved": user.role == "owner",
+            "payment": payment,
+            "tenant": tenant,
+            "owner": owner,
+            "events": events or [],
+            "back_url": back_url,
+        },
+    )

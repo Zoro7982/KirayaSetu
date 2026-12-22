@@ -11,8 +11,9 @@
     <div class="stat-val">{{ tenants|length }}</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">{{ 'कुल मंज़ूर भुगतान' if lang == 'hi' else 'Total Approved Payments' }}</div>
+    <div class="stat-label">{{ 'कुल मंज़ूर भुगतान' if lang == 'hi' else 'Total Approved Payments (All)' }}</div>
     <div class="stat-val" style="color:#137333;">₹{{ format_inr(total_approved_payments) }}</div>
+    {% if admin_totals %}<div class="muted" style="font-size:11px;">{{ t('as_of_label') }}: {{ admin_totals.as_of_ist }}</div>{% endif %}
   </div>
 </div>
 
@@ -175,12 +176,14 @@
           {{ t('owner_name_label') }}: {{ cp.owner_name }} ({{ cp.owner_code }}) &bull; {{ cp.payment_date }}
           {% if cp.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ cp.transaction_id }}</strong>{% endif %}
           {% if cp.screenshot_path %} &bull; <a href="/docs/{{ cp.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
+          &bull; <a href="/payments/{{ cp.id }}">{{ t('view_receipt') }}</a>
         </div>
       </div>
       <form method="post" action="/admin/payments/{{ cp.id }}/review" data-optimistic-remove="pend-pay-{{ cp.id }}" class="inline-actions">
-        <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:160px;min-height:38px;">
+        <input type="text" name="note" placeholder="{{ 'अस्वीकार कारण लिखना जरूरी' if lang == 'hi' else 'Reason (required if rejecting)' }}" style="max-width:190px;min-height:38px;">
         <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
-        <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
+        <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm"
+                onclick="var n=this.form.querySelector('[name=note]'); if(!n.value.trim()){alert('{{ t('reason_required') }}'); n.focus(); return false;} return true;">{{ t('reject') }}</button>
       </form>
     </div>
   </div>

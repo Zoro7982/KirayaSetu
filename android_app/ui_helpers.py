@@ -5,9 +5,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import flet as ft
 
-from i18n_app import t
+from i18n_app import payment_method_label, t
 from supabase_api import ApiError, SupabaseApi
-from validators import MAX_UPLOAD_BYTES, validate_doc_bytes
+from validators import MAX_UPLOAD_BYTES, format_inr, validate_doc_bytes
 
 NAVY = "#0B2545"
 BLUE = "#0F62FE"
@@ -109,6 +109,93 @@ def show_confirm(
     state.page.show_dialog(dlg)
 
 
+def show_reason_dialog(
+    state: AppState,
+    title: str,
+    hint: str,
+    confirm_label: str,
+    on_submit: Callable[[str], Any],
+    danger: bool = True,
+) -> None:
+    reason_f = ft.TextField(label=hint, multiline=True, min_lines=2, border_radius=10)
+    err_lbl = ft.Text("", size=12, color=RED, visible=False)
+
+    async def handle_yes(e: ft.ControlEvent) -> None:
+        val = (reason_f.value or "").strip()
+        if not val:
+            err_lbl.value = t("reason_required", state.lang)
+            err_lbl.visible = True
+            state.page.update()
+            return
+        state.page.pop_dialog()
+        res = on_submit(val)
+        if hasattr(res, "__await__"):
+            await res
+
+    dlg = ft.AlertDialog(
+        modal=True,
+        title=ft.Text(title, weight=ft.FontWeight.BOLD, size=18),
+        content=ft.Column([reason_f, err_lbl], tight=True, spacing=6),
+        actions=[
+            ft.OutlinedButton(content="Cancel" if state.lang == "en" else "रद्द करें", on_click=lambda _: state.page.pop_dialog()),
+            ft.FilledButton(content=confirm_label, bgcolor=RED if danger else AMBER, color="#FFFFFF", on_click=handle_yes),
+        ],
+        actions_alignment=ft.MainAxisAlignment.END,
+    )
+    state.page.show_dialog(dlg)
+
+
+async def show_receipt_dialog(state: AppState, payment: Dict[str, Any]) -> None:
+    lang = state.lang
+    events: List[Dict[str, Any]] = []
+    try:
+        events = await state.api.select(
+            "payment_events",
+            state.access_token,
+            {"payment_id": f"eq.{payment['id']}", "order": "created_at.asc"},
+        )
+    except Exception:
+        events = []
+
+    items: List[ft.Control] = [
+        ft.Text(f"ID: {str(payment.get('id', ''))[:16]}...", size=11, color=MUTED),
+        ft.Text(f"{payment.get('billing_month', '')}  •  ₹{format_inr(payment.get('amount_paid'))}", size=18, weight=ft.FontWeight.BOLD, color=GREEN),
+        status_badge(str(payment.get("approval_status", "pending")), lang),
+        ft.Text(f"{t('payment_method', lang)}: {payment_method_label(str(payment.get('payment_method', '')), lang)}", size=13),
+        ft.Text(f"Payment Date: {payment.get('payment_date', '')}  •  Month Rent: ₹{format_inr(payment.get('expected_rent'))}", size=12, color=MUTED),
+    ]
+    if payment.get("transaction_id"):
+        items.append(ft.Text(f"Txn ID: {payment['transaction_id']}", size=13))
+    if payment.get("reference_note"):
+        items.append(ft.Text(f"Note: {payment['reference_note']}", size=12))
+    if payment.get("review_note"):
+        items.append(ft.Text(f"Review: {payment['review_note']}", size=12, color=NAVY))
+    if payment.get("reversal_reason"):
+        items.append(ft.Text(f"Reversed: {payment['reversal_reason']}", size=12, color=RED))
+    if payment.get("screenshot_path"):
+        items.append(
+            ft.OutlinedButton(
+                content="View Screenshot" if lang == "en" else "स्क्रीनशॉट देखें",
+                on_click=lambda _e, path=payment["screenshot_path"]: state.page.run_task(open_doc_url, state, path),
+            )
+        )
+    items.append(ft.Divider(height=8))
+    items.append(ft.Text("Payment History" if lang == "en" else "भुगतान इतिहास", weight=ft.FontWeight.BOLD, size=14, color=NAVY))
+    if not events:
+        items.append(ft.Text("No extra events logged." if lang == "en" else "कोई अतिरिक्त इतिहास नहीं।", size=12, color=MUTED))
+    for ev in events:
+        rs = f" — {ev['reason']}" if ev.get("reason") else ""
+        items.append(ft.Text(f"• {str(ev.get('event_type', '')).upper()} ({ev.get('actor_role', '')}){rs} [{str(ev.get('created_at', ''))[:16]}]", size=11, color=MUTED))
+
+    dlg = ft.AlertDialog(
+        modal=True,
+        title=ft.Text(t("view_receipt", lang), weight=ft.FontWeight.BOLD, size=17),
+        content=ft.Column(items, tight=True, scroll=ft.ScrollMode.AUTO, spacing=6),
+        actions=[ft.FilledButton(content="Close" if lang == "en" else "बंद करें", on_click=lambda _: state.page.pop_dialog())],
+    )
+    state.page.show_dialog(dlg)
+
+
 async def pick_doc(
     state: AppState,
     target: PickedDoc,
@@ -117,7 +204,7 @@ async def pick_doc(
     on_change: Optional[Callable[[], Any]] = None,
 ) -> None:
     files = await state.file_picker.pick_files(
-        dialog_title="Select JPG or PDF (max 2 MB)",
+        dialog_title="JPG या PDF चुनें (अधिकतम 2 MB)" if state.lang == "hi" else "Select JPG or PDF (max 2 MB)",
         file_type=ft.FilePickerFileType.CUSTOM,
         allowed_extensions=["jpg", "jpeg", "pdf"],
         allow_multiple=False,
@@ -396,11 +483,15 @@ def badge(text: str, bg: str = "#E8F0FE", fg: str = BLUE) -> ft.Container:
 
 def status_badge(status: str, lang: str = "en") -> ft.Container:
     s = (status or "pending").lower()
-    if s in ("approved", "paid"):
-        return badge(s.upper(), "#E6F4EA", GREEN)
-    if s in ("rejected", "unpaid", "vacated"):
-        return badge(s.upper(), "#FCE8E6", RED)
-    return badge(s.upper(), "#FEF7E0", AMBER)
+    label = s.replace("_", " ").upper()
+    if s in ("rent_not_set", "neutral", "locked"):
+        return badge("RENT NOT SET" if s == "rent_not_set" and lang == "en" else ("किराया तय नहीं" if s == "rent_not_set" else label), "#E8EDF3", "#334155")
+    if s in ("approved", "paid", "advance"):
+        lbl = "ADVANCE CREDIT" if s == "advance" else label
+        return badge(lbl, "#E6F4EA", GREEN)
+    if s in ("rejected", "unpaid", "vacated", "overdue"):
+        return badge(label, "#FCE8E6", RED)
+    return badge(label, "#FEF7E0", AMBER)
 
 
 def int_field(

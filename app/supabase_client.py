@@ -79,6 +79,36 @@ _DB_ERROR_MAP: List[Tuple[str, str, str]] = [
         "Only Admin can change owner approval, active, or verification status.",
         "मालिक की मंज़ूरी, सक्रियता या सत्यापन स्थिति केवल एडमिन बदल सकते हैं।",
     ),
+    (
+        "PAYMENT_IMMUTABLE_HISTORY",
+        "Payments cannot be edited silently. Reject pending or reverse approved payments with a reason.",
+        "भुगतान को चुपचाप बदला नहीं जा सकता। लंबित भुगतान को अस्वीकार करें या मंज़ूर भुगतान को कारण सहित निरस्त करें।",
+    ),
+    (
+        "PAYMENT_REASON_REQUIRED",
+        "Please enter a reason before rejecting or reversing a payment.",
+        "भुगतान अस्वीकार या निरस्त करने से पहले कारण लिखना जरूरी है।",
+    ),
+    (
+        "PAYMENT_NOT_APPROVED",
+        "Only approved payments can be reversed.",
+        "केवल मंज़ूर किए गए भुगतान ही निरस्त (रिवर्स) किए जा सकते हैं।",
+    ),
+    (
+        "PAYMENT_DELETE_FORBIDDEN",
+        "Payments cannot be deleted. Reject or reverse with a reason instead.",
+        "भुगतान डिलीट नहीं किया जा सकता। इसके बजाय कारण सहित अस्वीकार या निरस्त करें।",
+    ),
+    (
+        "PAYMENT_TENANT_INACTIVE",
+        "Payments cannot be recorded for vacated or deleted tenants.",
+        "कमरा खाली कर चुके या हटाए गए किरायेदारों के लिए भुगतान दर्ज नहीं किया जा सकता।",
+    ),
+    (
+        "MONTHLY_DUES_IMMUTABLE",
+        "Monthly rent records are fixed once created.",
+        "एक बार बनने के बाद मासिक किराये का रिकॉर्ड बदला नहीं जा सकता।",
+    ),
 ]
 
 

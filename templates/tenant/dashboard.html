@@ -51,22 +51,39 @@
 <!-- Monthly Rent & Payment Summary -->
 <div class="grid-2" style="margin-bottom:14px;">
   <div class="card" style="margin:0;">
-    <div class="muted">{{ t('monthly_rent') }}</div>
+    <div class="muted">{{ t('monthly_rent') }} ({{ ledger.billing_month if ledger else current_month }})</div>
     <div class="stat-val" style="color:#0f62fe;">
-      {% if tenant.monthly_rent > 0 %}
+      {% if ledger and ledger.current_month_rent > 0 %}
+        ₹{{ format_inr(ledger.current_month_rent) }}
+      {% elif tenant.monthly_rent > 0 %}
         ₹{{ format_inr(tenant.monthly_rent) }}
       {% else %}
-        {{ 'मालिक द्वारा तय होगा' if lang == 'hi' else 'Pending Owner Setup' }}
+        <span class="badge badge-rent_not_set">{{ t('rent_not_set') }}</span>
       {% endif %}
     </div>
     <div class="muted" style="margin-top:6px;">
       {{ current_month }} {{ 'मंज़ूर जमा:' if lang == 'hi' else 'Approved Paid:' }}
       <strong>₹{{ format_inr(paid_this_month) }}</strong>
       <span class="badge badge-{{ month_status }}">{{ t(month_status) }}</span>
+      {% if ledger and ledger.is_overdue %}<span class="badge badge-overdue">{{ t('overdue') }}</span>{% endif %}
+      {% if ledger and ledger.arrears_prior > 0 %}
+        <div style="margin-top:4px;">{{ t('arrears_prior') }}: <strong style="color:#c5221f;">₹{{ format_inr(ledger.arrears_prior) }}</strong></div>
+      {% endif %}
+      {% if ledger and ledger.net_balance_due > 0 and month_status != 'rent_not_set' %}
+        <div style="margin-top:4px;">{{ t('net_balance_due') }}: <strong style="color:#c5221f;">₹{{ format_inr(ledger.net_balance_due) }}</strong></div>
+      {% elif ledger and ledger.advance_balance > 0 %}
+        <div style="margin-top:4px;">{{ t('advance') }}: <strong style="color:#137333;">₹{{ format_inr(ledger.advance_balance) }}</strong></div>
+      {% endif %}
       {% if pending_cash_month > 0 %}
         <div style="margin-top:4px;">
-          <span class="badge badge-pending">{{ 'मंज़ूरी बाकी:' if lang == 'hi' else 'Pending Owner Approval:' }} ₹{{ format_inr(pending_cash_month) }}</span>
+          <span class="badge badge-pending">{{ t('pending_approval_amt') }}: ₹{{ format_inr(pending_cash_month) }}</span>
         </div>
+      {% endif %}
+      {% if ledger and ledger.scheduled_rent_change %}
+        <div class="muted" style="font-size:12px;margin-top:4px;">{{ t('scheduled_for') }} {{ ledger.scheduled_rent_change.effective_from }}: ₹{{ format_inr(ledger.scheduled_rent_change.new_rent) }}</div>
+      {% endif %}
+      {% if ledger and ledger.as_of_ist %}
+        <div class="muted" style="font-size:11px;margin-top:4px;">{{ t('as_of_label') }}: {{ ledger.as_of_ist }}</div>
       {% endif %}
     </div>
     <div style="margin-top:12px;">

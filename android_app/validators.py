@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -116,29 +116,43 @@ def validate_doc_bytes(data: bytes, filename: str) -> Tuple[bytes, str, str]:
     raise ValueError("Only JPG/JPEG and PDF files up to 2 MB are supported.")
 
 
-def current_billing_month() -> str:
-    return datetime.now(IST).strftime("%Y-%m")
+def today_ist(now_utc: Optional[datetime] = None) -> date:
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    return ref.astimezone(IST).date()
 
 
-def payment_seconds_remaining(payment: Dict[str, Any]) -> int:
+def today_ist_iso(now_utc: Optional[datetime] = None) -> str:
+    return today_ist(now_utc).isoformat()
+
+
+def current_billing_month(now_utc: Optional[datetime] = None) -> str:
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    return ref.astimezone(IST).strftime("%Y-%m")
+
+
+def payment_seconds_remaining(payment: Dict[str, Any], now_utc: Optional[datetime] = None) -> int:
     raw = payment.get("editable_until")
     if not raw:
         return 0
     try:
         dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-        now = datetime.now(timezone.utc)
+        now = now_utc or datetime.now(timezone.utc)
         return max(0, int((dt - now).total_seconds()))
     except Exception:
         return 0
 
 
-def can_edit_payment(payment: Dict[str, Any], role: str, user_id: str) -> bool:
+def can_edit_payment(payment: Dict[str, Any], role: str, user_id: str, now_utc: Optional[datetime] = None) -> bool:
     if role == "owner":
-        return True
+        return False
     return (
         payment.get("logged_by_user_id") == user_id
-        and payment.get("approval_status") != "rejected"
-        and payment_seconds_remaining(payment) > 0
+        and payment.get("approval_status", "pending") == "pending"
+        and payment_seconds_remaining(payment, now_utc) > 0
     )
 
 

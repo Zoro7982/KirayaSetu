@@ -82,6 +82,18 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "verify_email_title": {"en": "Verify Email Address", "hi": "ईमेल पता सत्यापित करें"},
     "otp_code": {"en": "6-Digit Verification Code", "hi": "6-अंकीय सत्यापन कोड"},
     "remove_lock": {"en": "Remove Lock", "hi": "लॉक हटाएँ"},
+    "rent_not_set": {"en": "Rent Not Set", "hi": "किराया तय नहीं"},
+    "advance": {"en": "Advance Credit", "hi": "अग्रिम जमा"},
+    "overdue": {"en": "Overdue", "hi": "तिथि से बकाया"},
+    "net_balance_due": {"en": "Net Balance Due", "hi": "कुल देय बकाया"},
+    "arrears_prior": {"en": "Previous Arrears", "hi": "पिछला बकाया"},
+    "pending_approval_amt": {"en": "Awaiting Owner Confirmation", "hi": "मालिक की पुष्टि बाकी"},
+    "reverse_payment": {"en": "Reverse Payment", "hi": "भुगतान निरस्त करें"},
+    "reason_required": {"en": "Reason (Required)", "hi": "कारण (अनिवार्य)"},
+    "select_payment_method": {"en": "Select payment mode", "hi": "भुगतान का तरीका चुनें"},
+    "effective_from": {"en": "Effective From (YYYY-MM-DD)", "hi": "लागू होने की तिथि (YYYY-MM-DD)"},
+    "rent_history": {"en": "Rent Change History", "hi": "किराया बदलाव का इतिहास"},
+    "view_receipt": {"en": "Receipt & History", "hi": "रसीद व इतिहास"},
 }
 
 
@@ -94,10 +106,10 @@ def t(key: str, lang: str = "en") -> str:
 
 def payment_method_label(mode: str, lang: str = "en") -> str:
     labels = {
-        "cash": {"en": "Cash", "hi": "नकद (Cash)"},
-        "upi": {"en": "UPI (GPay/PhonePe/Paytm)", "hi": "UPI / ऑनलाइन"},
-        "bank_transfer": {"en": "Bank Transfer", "hi": "बैंक ट्रांसफर"},
-        "other": {"en": "Other Online", "hi": "अन्य ऑनलाइन"},
+        "cash": {"en": "Cash handed to Owner", "hi": "मालिक को नकद दिया"},
+        "upi": {"en": "UPI already transferred", "hi": "UPI पहले भेज चुके हैं"},
+        "bank_transfer": {"en": "Bank transfer already sent", "hi": "बैंक ट्रांसफर पहले भेज चुके हैं"},
+        "other": {"en": "Other Online / Cheque", "hi": "अन्य ऑनलाइन / चेक"},
     }
     return labels.get(mode, labels["other"]).get(lang, mode)
 

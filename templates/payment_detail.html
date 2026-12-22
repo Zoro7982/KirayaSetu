@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="card">
+  <div class="row-between">
+    <div>
+      <h2 class="card-title" style="margin:0;">{{ t('view_receipt') }}</h2>
+      <div class="muted" style="font-size:12px;">ID: <code>{{ payment.id }}</code></div>
+    </div>
+    <div class="inline-actions">
+      <button type="button" class="btn btn-outline btn-sm" onclick="window.print();">{{ 'प्रिंट / सेव' if lang == 'hi' else 'Print' }}</button>
+      <a href="{{ back_url }}" class="btn btn-primary btn-sm">{{ t('back') }}</a>
+    </div>
+  </div>
+  <hr class="divider">
+
+  <div class="grid-2">
+    <div>
+      <div><strong>{{ 'किरायेदार:' if lang == 'hi' else 'Tenant:' }}</strong> {{ tenant.full_name if tenant else '-' }} {% if tenant and tenant.room_number %}({{ tenant.room_number }}){% endif %}</div>
+      <div><strong>{{ 'मकान मालिक:' if lang == 'hi' else 'Owner:' }}</strong> {{ owner.full_name if owner else '-' }} {% if owner %}({{ owner.property_name }} • {{ owner.owner_code }}){% endif %}</div>
+      <div><strong>{{ t('billing_month') }}:</strong> {{ payment.billing_month }}</div>
+      <div><strong>{{ t('payment_date') }}:</strong> {{ payment.payment_date }}</div>
+      <div><strong>{{ t('payment_method') }}:</strong> {{ payment_method_label(payment.payment_method) }}</div>
+    </div>
+    <div>
+      <div><strong>{{ t('amount_paid') }}:</strong> <span style="font-size:20px;font-weight:800;color:#137333;">₹{{ format_inr(payment.amount_paid) }}</span></div>
+      <div><strong>{{ 'महीने का तय किराया:' if lang == 'hi' else 'Month Expected Rent:' }}</strong>
+        {% if payment.expected_rent and payment.expected_rent > 0 %}₹{{ format_inr(payment.expected_rent) }}{% else %}{{ t('rent_not_set') }}{% endif %}
+      </div>
+      <div><strong>{{ 'स्थिति:' if lang == 'hi' else 'Status:' }}</strong>
+        <span class="badge badge-{{ payment.approval_status }}">{{ t('status_' ~ payment.approval_status) }}</span>
+      </div>
+      {% if payment.transaction_id %}<div><strong>{{ t('transaction_id') }}:</strong> {{ payment.transaction_id }}</div>{% endif %}
+      {% if payment.screenshot_path %}<div><a href="/docs/{{ payment.screenshot_path }}" target="_blank" class="btn btn-outline btn-sm" style="margin-top:6px;">{{ t('view_screenshot') }}</a></div>{% endif %}
+    </div>
+  </div>
+
+  {% if payment.reference_note %}
+  <div class="muted" style="margin-top:10px;"><strong>{{ t('reference_note') }}:</strong> {{ payment.reference_note }}</div>
+  {% endif %}
+  {% if payment.review_note %}
+  <div class="alert alert-info" style="margin-top:10px;"><strong>{{ 'समीक्षा नोट:' if lang == 'hi' else 'Review Note:' }}</strong> {{ payment.review_note }}</div>
+  {% endif %}
+  {% if payment.reversal_reason %}
+  <div class="alert alert-warn" style="margin-top:10px;"><strong>{{ 'निरस्तीकरण कारण:' if lang == 'hi' else 'Reversal Reason:' }}</strong> {{ payment.reversal_reason }}</div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3 class="card-title">{{ 'अपरिवर्तनीय भुगतान इतिहास (Audit Log)' if lang == 'hi' else 'Immutable Payment History' }} ({{ events|length }})</h3>
+  {% if not events %}
+    <p class="muted" style="margin:0;">{{ 'कोई अतिरिक्त बदलाव लॉग नहीं है।' if lang == 'hi' else 'No events recorded.' }}</p>
+  {% endif %}
+  {% for ev in events %}
+  <div class="tenant-item">
+    <div class="row-between">
+      <div>
+        <span class="badge badge-info">{{ ev.event_type|upper }}</span>
+        <strong>{{ ev.actor_role|upper }}</strong>
+        {% if ev.reason %} &mdash; {{ ev.reason }}{% endif %}
+      </div>
+      <div class="muted" style="font-size:12px;">{{ (ev.created_at or '')[:19]|replace('T', ' ') }} UTC</div>
+    </div>
+    {% if ev.new_data %}
+    <div class="muted" style="font-size:13px;margin-top:4px;">
+      ₹{{ format_inr(ev.new_data.get('amount_paid', 0)) }} &bull; {{ ev.new_data.get('payment_method', '-') }} &bull; {{ ev.new_data.get('approval_status', '-') }}
+      {% if ev.old_data and ev.old_data.get('amount_paid') != ev.new_data.get('amount_paid') %}
+        ({{ 'पहले:' if lang == 'hi' else 'was' }} ₹{{ format_inr(ev.old_data.get('amount_paid', 0)) }})
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+{% endblock %}

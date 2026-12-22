@@ -25,12 +25,14 @@ from ui_helpers import (
     scroll_col,
     show_api_error,
     show_confirm,
+    show_reason_dialog,
+    show_receipt_dialog,
     show_snack,
     status_badge,
     text_field,
     wrap_row,
 )
-from validators import format_inr, normalize_phone, parse_whole_number
+from validators import current_billing_month, format_inr, normalize_phone, parse_whole_number
 
 
 async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
@@ -40,14 +42,22 @@ async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
         except Exception:
             return []
 
-    owners, tenants, members, payments, lockouts = await asyncio.gather(
+    async def _safe_summary() -> Optional[Dict[str, Any]]:
+        try:
+            res = await state.api.rpc("get_admin_overview_summary", state.access_token, {"p_month": current_billing_month()})
+            return res if isinstance(res, dict) else None
+        except Exception:
+            return None
+
+    owners, tenants, members, payments, lockouts, summary = await asyncio.gather(
         state.api.select("owners", state.access_token, {"order": "created_at.desc"}),
         state.api.select("tenants", state.access_token, {"order": "created_at.desc"}),
         state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
         state.api.select("payments", state.access_token, {"order": "created_at.desc", "limit": "500"}),
         _safe_lockouts(),
+        _safe_summary(),
     )
-    return {"owners": owners, "tenants": tenants, "members": members, "payments": payments, "lockouts": lockouts}
+    return {"owners": owners, "tenants": tenants, "members": members, "payments": payments, "lockouts": lockouts, "summary": summary}
 
 
 def _sync_admin_bg(state: AppState) -> None:
@@ -564,6 +574,27 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
     ]
 
     if state.admin_tab == 0:
+        adm_sum = data.get("summary") or {}
+        if adm_sum:
+            controls.append(
+                card(
+                    [
+                        ft.Text(f"Platform Totals ({adm_sum.get('billing_month', '')})", weight=ft.FontWeight.BOLD, size=14, color="#FFFFFF"),
+                        ft.Text(
+                            f"Approved All-Time: ₹{format_inr(adm_sum.get('total_approved_payments_all_time', 0))} • Month: ₹{format_inr(adm_sum.get('total_approved_payments_month', 0))}",
+                            size=12,
+                            color="#DCE8FA",
+                        ),
+                        ft.Text(
+                            f"Pending: ₹{format_inr(adm_sum.get('total_pending_payments_all_time', 0))} • Reversed: ₹{format_inr(adm_sum.get('total_reversed_payments_all_time', 0))} • {adm_sum.get('as_of_ist', '')} IST",
+                            size=11,
+                            color="#B9D1EE",
+                        ),
+                    ],
+                    bgcolor=NAVY,
+                    border_color=NAVY,
+                )
+            )
         search_f = text_field("Search Owner, Tenant, Co-Resident, Room, Phone...", value=str(state.extra.get("admin_q", "")))
         results_col = ft.Column(spacing=10)
 
@@ -846,18 +877,28 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
         for p in pend_c:
             t_row = t_map.get(p["tenant_id"], {})
             ow = owner_map.get(p["owner_id"], {})
-            def rev_p(_e: ft.ControlEvent, pid: str = p["id"], dec: str = "approve") -> None:
+            def app_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
                 def mutate(c: Dict[str, Any]) -> None:
                     for row in c["payments"]:
                         if row["id"] == pid:
-                            row["approval_status"] = "approved" if dec == "approve" else "rejected"
-                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""}), "Payment reviewed! Syncing...")
+                            row["approval_status"] = "approved"
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""}), "Payment approved! Syncing...")
+
+            def rej_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
+                def on_reason(rs: str) -> None:
+                    def mutate(c: Dict[str, Any]) -> None:
+                        for row in c["payments"]:
+                            if row["id"] == pid:
+                                row["approval_status"] = "rejected"
+                                row["review_note"] = rs
+                    _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs}), "Payment rejected! Syncing...")
+                show_reason_dialog(state, t("reject", lang), t("reason_required", lang), t("reject", lang), on_reason, danger=True)
+
             p_actions: List[ft.Control] = [
-                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")),
-                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject")),
+                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=app_p),
+                ft.OutlinedButton(content=t("reject", lang), on_click=rej_p),
+                ft.OutlinedButton(content=t("view_receipt", lang), on_click=lambda _e, pay=p: state.page.run_task(show_receipt_dialog, state, pay)),
             ]
-            if p.get("screenshot_path"):
-                p_actions.append(ft.OutlinedButton(content="Receipt", on_click=lambda _e, path=p["screenshot_path"]: state.page.run_task(open_doc_url, state, path)))
             p_meta = f"Owner: {ow.get('full_name','-')} ({ow.get('owner_code','-')}) • {p.get('payment_method','cash')} • {p.get('payment_date','')}"
             if p.get("transaction_id"):
                 p_meta += f" • Txn: {p['transaction_id']}"

@@ -23,15 +23,17 @@
           {{ t('payment_date') }}: {{ cp.payment_date }}
           {% if cp.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ cp.transaction_id }}</strong>{% endif %}
           {% if cp.screenshot_path %} &bull; <a href="/docs/{{ cp.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
+          &bull; <a href="/payments/{{ cp.id }}">{{ t('view_receipt') }}</a>
         </div>
       </div>
       <a href="/owner/tenants/{{ cp.tenant_id }}#log-payment" class="btn btn-outline btn-sm">{{ 'खोलें' if lang == 'hi' else 'Open' }}</a>
     </div>
     <form method="post" action="/owner/payments/{{ cp.id }}/review" class="inline-actions" style="margin-top:10px;">
       <input type="hidden" name="redirect_to" value="/owner/approvals">
-      <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:250px;min-height:38px;">
+      <input type="text" name="note" placeholder="{{ 'अस्वीकार करने पर कारण लिखना जरूरी' if lang == 'hi' else 'Reason (required if rejecting)' }}" style="max-width:260px;min-height:38px;">
       <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
-      <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
+      <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm"
+              onclick="var f=this.form; var n=f.querySelector('[name=note]'); if(!n.value.trim()){alert('{{ t('reason_required') }}'); n.focus(); return false;} return true;">{{ t('reject') }}</button>
     </form>
   </div>
   {% endfor %}

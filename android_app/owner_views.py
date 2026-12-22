@@ -1,7 +1,7 @@
 """Owner screens for KirayaSetu Android app."""
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 import flet as ft
@@ -29,29 +29,53 @@ from ui_helpers import (
     scroll_col,
     show_api_error,
     show_confirm,
+    show_reason_dialog,
+    show_receipt_dialog,
     show_snack,
     status_badge,
     text_field,
     wrap_row,
 )
-from validators import current_billing_month, format_inr, normalize_phone, parse_whole_number
+from validators import current_billing_month, format_inr, normalize_phone, parse_whole_number, today_ist_iso
 
 
 async def _fetch_owner_data(state: AppState) -> Dict[str, Any]:
     now_iso = datetime.now(timezone.utc).isoformat()
-    owner, active_tenants, old_tenants, members, payments = await asyncio.gather(
+    month = str(state.extra.get("owner_pay_month") or current_billing_month())
+    p_status = str(state.extra.get("owner_pay_status") or "all")
+    p_search = str(state.extra.get("owner_pay_search") or "")
+    p_page = max(1, int(state.extra.get("owner_pay_page") or 1))
+
+    async def _safe_rpc(fn: str, args: Dict[str, Any]) -> Any:
+        try:
+            return await state.api.rpc(fn, state.access_token, args)
+        except Exception:
+            return None
+
+    owner, active_tenants, old_tenants, members, summary, pay_page_rpc = await asyncio.gather(
         state.api.select("owners", state.access_token, {"id": f"eq.{state.user_id}"}, single=True),
         state.api.select("tenants", state.access_token, {"owner_id": f"eq.{state.user_id}", "is_active": "eq.true", "lifecycle_status": "eq.active", "order": "room_number.asc,created_at.desc"}),
         state.api.select("tenants", state.access_token, {"owner_id": f"eq.{state.user_id}", "lifecycle_status": "eq.vacated", "retention_until": f"gt.{now_iso}", "order": "vacated_at.desc"}),
         state.api.select("household_members", state.access_token, {"is_active": "eq.true", "order": "created_at.asc"}),
-        state.api.select("payments", state.access_token, {"owner_id": f"eq.{state.user_id}", "order": "created_at.desc", "limit": "200"}),
+        _safe_rpc("get_owner_monthly_summary", {"p_month": month, "p_limit": 100, "p_offset": 0}),
+        _safe_rpc("get_payments_page", {"p_month": month, "p_status": p_status, "p_search": p_search, "p_limit": 25, "p_offset": (p_page - 1) * 25}),
     )
+    if isinstance(pay_page_rpc, dict) and "payments" in pay_page_rpc:
+        payments = pay_page_rpc.get("payments") or []
+        payments_total = int(pay_page_rpc.get("total_count") or len(payments))
+    else:
+        payments = await state.api.select("payments", state.access_token, {"owner_id": f"eq.{state.user_id}", "order": "created_at.desc", "limit": "50"})
+        payments_total = len(payments)
+
     return {
         "owner": owner,
         "active_tenants": active_tenants,
         "old_tenants": old_tenants,
         "members": members,
         "payments": payments,
+        "payments_total": payments_total,
+        "summary": summary if isinstance(summary, dict) else None,
+        "pay_month": month,
     }
 
 
@@ -328,7 +352,7 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
                     "rent_due_day": due_val,
                     "approval_status": "approved",
                     "approved_by": owner["id"],
-                    "move_in_date": date.today().isoformat(),
+                    "move_in_date": today_ist_iso(),
                 },
             )
             tid = tenant["id"]
@@ -404,9 +428,28 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         await render_owner_screen(state)
         return
 
-    members = await state.api.select("household_members", state.access_token, {"tenant_id": f"eq.{tenant_id}", "is_active": "eq.true", "order": "created_at.asc"})
-    payments = await state.api.select("payments", state.access_token, {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": "24"})
+    async def _safe_rpc(fn: str, args: Dict[str, Any]) -> Any:
+        try:
+            return await state.api.rpc(fn, state.access_token, args)
+        except Exception:
+            return None
+
+    month_curr = current_billing_month()
+    members, rent_hist, pay_rpc, ledger = await asyncio.gather(
+        state.api.select("household_members", state.access_token, {"tenant_id": f"eq.{tenant_id}", "is_active": "eq.true", "order": "created_at.asc"}),
+        state.api.select("rent_history", state.access_token, {"tenant_id": f"eq.{tenant_id}", "order": "effective_from.desc,created_at.desc", "limit": "20"}),
+        _safe_rpc("get_payments_page", {"p_tenant_id": tenant_id, "p_limit": 25, "p_offset": 0}),
+        _safe_rpc("get_tenant_ledger", {"p_tenant_id": tenant_id, "p_month": month_curr}),
+    )
+    if isinstance(pay_rpc, dict) and "payments" in pay_rpc:
+        payments = pay_rpc.get("payments") or []
+    else:
+        payments = await state.api.select("payments", state.access_token, {"tenant_id": f"eq.{tenant_id}", "order": "billing_month.desc,created_at.desc", "limit": "25"})
     is_vacated = tenant.get("lifecycle_status") == "vacated"
+    ledger_d = ledger if isinstance(ledger, dict) else {}
+    eff_rent = float(ledger_d.get("effective_rent_today") if ledger_d.get("effective_rent_today") is not None else (tenant.get("monthly_rent") or 0))
+    net_due = float(ledger_d.get("net_balance_due") or 0)
+    m_stat = str(ledger_d.get("month_status") or ("rent_not_set" if eff_rent <= 0 else "unpaid"))
 
     async def go_back() -> None:
         state.extra.pop("owner_subview", None)
@@ -424,11 +467,21 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
     if tenant.get("phone"):
         doc_btns.append(ft.OutlinedButton(content=f"Call {tenant['phone']}", icon=ft.Icons.CALL, on_click=lambda _: state.page.run_task(state.url_launcher.launch_url, f"tel:{tenant['phone']}")))
 
+    rent_str = f"₹{format_inr(eff_rent)}" if eff_rent > 0 else t("rent_not_set", lang)
+    ledger_line = f"{month_curr}: Approved ₹{format_inr(ledger_d.get('current_month_approved_paid', 0))}"
+    if float(ledger_d.get("arrears_prior") or 0) > 0:
+        ledger_line += f" • Arrears ₹{format_inr(ledger_d['arrears_prior'])}"
+    if net_due > 0 and m_stat != "rent_not_set":
+        ledger_line += f" • Balance Due ₹{format_inr(net_due)}"
+    elif float(ledger_d.get("advance_balance") or 0) > 0:
+        ledger_line += f" • Advance ₹{format_inr(ledger_d['advance_balance'])}"
+
     controls.append(
         card(
             [
-                wrap_row([ft.Text(f"{tenant['full_name']} ({tenant.get('tenant_code', '')})", size=18, weight=ft.FontWeight.BOLD, color=NAVY), status_badge("vacated" if is_vacated else tenant.get("approval_status", "pending"))]),
-                ft.Text(f"{t('room_number', lang)}: {tenant.get('room_number') or '-'} • Rent: ₹{format_inr(tenant.get('monthly_rent'))}", size=14, weight=ft.FontWeight.W_600),
+                wrap_row([ft.Text(f"{tenant['full_name']} ({tenant.get('tenant_code', '')})", size=18, weight=ft.FontWeight.BOLD, color=NAVY), status_badge("vacated" if is_vacated else tenant.get("approval_status", "pending"), lang), status_badge(m_stat, lang)]),
+                ft.Text(f"{t('room_number', lang)}: {tenant.get('room_number') or '-'} • Rent: {rent_str}", size=14, weight=ft.FontWeight.W_600),
+                ft.Text(ledger_line, size=12, color=NAVY),
                 ft.Text(f"{t('hometown', lang)}: {tenant.get('hometown', '-')} • Prev: {tenant.get('last_location', '-')}", size=13),
                 ft.Text(f"Aadhaar: {tenant.get('aadhaar_number', '-')}", size=13),
                 ft.Text(f"Emergency: {tenant.get('emergency_contact_name', '-')} ({tenant.get('emergency_contact_phone', '-')})", size=13),
@@ -438,12 +491,22 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
     )
 
     if not is_vacated:
-        # Rent update
-        rent_f = int_field(t("monthly_rent", lang) + " *", value=str(int(float(tenant.get("monthly_rent") or 0))))
+        # Rent update with effective_from + rent_history (E02, E18)
+        rent_f = int_field(t("monthly_rent", lang) + " *", value=str(int(eff_rent)))
+        r_eff = text_field(t("effective_from", lang), value=today_ist_iso(), hint="YYYY-MM-DD")
         r_reason = text_field("Rent Reason (Optional)")
         rent_btn = ft.FilledButton(content="Update Rent", bgcolor=BLUE, color="#FFFFFF")
-        rent_v = FormValidator(state, body, rent_btn, BLUE, lambda: [FieldRule("td_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent (0 or more).", "मासिक किराया दर्ज करें।")])
-        rent_v.bind(rent_f)
+        rent_v = FormValidator(
+            state,
+            body,
+            rent_btn,
+            BLUE,
+            lambda: [
+                FieldRule("td_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent (0 or more).", "मासिक किराया दर्ज करें।"),
+                FieldRule("td_reff", r_eff, lambda: len((r_eff.value or "").strip()) == 10, "Enter effective date (YYYY-MM-DD).", "लागू तिथि (YYYY-MM-DD) दर्ज करें।"),
+            ],
+        )
+        rent_v.bind(rent_f, r_eff)
         rent_v.refresh(update_page=False)
 
         async def update_rent(e: ft.ControlEvent) -> None:
@@ -451,14 +514,33 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                 return
             try:
                 val = parse_whole_number(rent_f.value or "", "Monthly rent", minimum=0)
-                await state.api.rpc("owner_update_rent", state.access_token, {"p_tenant_id": tenant_id, "p_new_rent": val, "p_reason": (r_reason.value or "").strip()})
-                show_snack(state, "Rent updated! Tenant notified.")
+                await state.api.rpc(
+                    "owner_update_rent",
+                    state.access_token,
+                    {
+                        "p_tenant_id": tenant_id,
+                        "p_new_rent": val,
+                        "p_effective_from": (r_eff.value or today_ist_iso()).strip(),
+                        "p_reason": (r_reason.value or "").strip(),
+                    },
+                )
+                show_snack(state, "Rent schedule saved! Tenant notified.")
                 await _render_tenant_detail(state, owner, tenant_id)
             except Exception as exc:
                 show_api_error(state, exc)
 
         rent_btn.on_click = update_rent
-        controls.append(card([ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_reason, rent_btn]))
+        rh_items: List[ft.Control] = [ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_eff, r_reason, rent_btn]
+        if ledger_d.get("scheduled_rent_change"):
+            sc = ledger_d["scheduled_rent_change"]
+            rh_items.append(ft.Text(f"Scheduled from {sc['effective_from']}: ₹{format_inr(sc['new_rent'])}", size=12, color=AMBER, weight=ft.FontWeight.BOLD))
+        if rent_hist:
+            rh_items.append(ft.Divider(height=6))
+            rh_items.append(ft.Text(t("rent_history", lang), weight=ft.FontWeight.BOLD, size=13, color=NAVY))
+            for rh in rent_hist[:10]:
+                rs = f" ({rh['reason']})" if rh.get("reason") else ""
+                rh_items.append(ft.Text(f"• ₹{format_inr(rh.get('old_rent', 0))} → ₹{format_inr(rh.get('new_rent', 0))} [{rh.get('effective_from', '')}]{rs}", size=12, color=MUTED))
+        controls.append(card(rh_items))
 
         # Provision Optional Email + Password Login
         p_email = text_field("Tenant Login Email *", value=str(tenant.get("email") or ""), keyboard_type=ft.KeyboardType.EMAIL)
@@ -492,57 +574,71 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         login_btn.on_click = set_login
         controls.append(card([ft.Text("Tenant Email Login (Optional)", weight=ft.FontWeight.BOLD), p_email, p_pwd, login_btn]))
 
-        # Log payment
-        pm_m = text_field(t("billing_month", lang) + " *", value=current_billing_month())
-        pm_a = int_field(t("amount_paid", lang) + " *", value=str(int(float(tenant.get("monthly_rent") or 0)) or ""))
+        # Log payment (suggested balance E04, unselected method E05, confirmation E06, date E07, screenshot/note E09)
+        sugg_amt = str(int(round(net_due))) if net_due > 0 else ""
+        pm_m = text_field(t("billing_month", lang) + " *", value=month_curr)
+        pm_d = text_field("Payment Date (YYYY-MM-DD) *", value=today_ist_iso())
+        pm_a = int_field(t("amount_paid", lang) + " *", value=sugg_amt)
         pm_mode = ft.Dropdown(
-            label=t("payment_method", lang),
-            value="cash",
+            label=t("payment_method", lang) + " *",
+            value="",
             options=[
-                ft.DropdownOption(key="cash", text="Cash"),
-                ft.DropdownOption(key="upi", text="UPI / Online"),
-                ft.DropdownOption(key="bank_transfer", text="Bank Transfer"),
-                ft.DropdownOption(key="other", text="Other Online"),
+                ft.DropdownOption(key="", text=t("select_payment_method", lang)),
+                ft.DropdownOption(key="cash", text=payment_method_label("cash", lang)),
+                ft.DropdownOption(key="upi", text=payment_method_label("upi", lang)),
+                ft.DropdownOption(key="bank_transfer", text=payment_method_label("bank_transfer", lang)),
+                ft.DropdownOption(key="other", text=payment_method_label("other", lang)),
             ],
             expand=True,
         )
         pm_txn = text_field(t("txn_id", lang) + " *")
-        pm_txn_box = ft.Column([pm_txn], visible=False)
-        pay_btn = ft.FilledButton(content="Record Payment", bgcolor=GREEN, color="#FFFFFF")
+        pm_doc = PickedDoc()
+        pm_lbl = ft.Text("Optional JPG/PDF <= 2 MB" if lang == "en" else "वैकल्पिक JPG/PDF <= 2 MB", size=12, color=MUTED)
+        pm_v_ref: Dict[str, Any] = {}
+        pm_ss_box = file_upload_box(state, t("pick_ss", lang), pm_doc, pm_lbl, pm_v_ref)
+        pm_note = text_field(t("note", lang))
+        pm_txn_box = ft.Column([pm_txn, pm_ss_box], visible=False, spacing=8)
+        pay_btn = ft.FilledButton(content="Record Already-Made Payment" if lang == "en" else "भुगतान दर्ज करें", bgcolor=GREEN, color="#FFFFFF")
 
         def pay_rules() -> List[FieldRule]:
             rules = [
                 FieldRule("td_pm_m", pm_m, lambda: bool((pm_m.value or "").strip()), "Enter billing month (YYYY-MM).", "भुगतान का महीना लिखें।"),
+                FieldRule("td_pm_d", pm_d, lambda: len((pm_d.value or "").strip()) == 10, "Enter payment date (YYYY-MM-DD).", "भुगतान की तारीख डालें।"),
                 FieldRule("td_pm_a", pm_a, lambda: (pm_a.value or "").strip().isdigit() and int((pm_a.value or "").strip()) >= 1, "Enter paid amount (at least ₹1).", "राशि दर्ज करें (कम से कम ₹1)।"),
+                FieldRule("td_pm_mode", pm_mode, lambda: (pm_mode.value or "") in ("cash", "upi", "bank_transfer", "other"), "Choose payment mode.", "भुगतान का तरीका चुनें।"),
             ]
-            if (pm_mode.value or "cash") != "cash":
+            if (pm_mode.value or "") in ("upi", "bank_transfer", "other"):
                 rules.append(FieldRule("td_pm_txn", pm_txn, lambda: bool((pm_txn.value or "").strip()), "Enter Transaction / Reference ID.", "ट्रांज़ैक्शन आईडी लिखें।"))
             return rules
 
         pay_v = FormValidator(state, body, pay_btn, GREEN, pay_rules)
-        pm_mode.on_select = lambda _: setattr(pm_txn_box, "visible", pm_mode.value != "cash") or pay_v.refresh()
-        pay_v.bind(pm_m, pm_a, pm_txn)
+        pm_v_ref["v"] = pay_v
+        pm_mode.on_select = lambda _: setattr(pm_txn_box, "visible", (pm_mode.value or "") not in ("", "cash")) or pay_v.refresh()
+        pay_v.bind(pm_m, pm_d, pm_a, pm_txn)
         pay_v.refresh(update_page=False)
 
-        async def add_pay(e: ft.ControlEvent) -> None:
-            if not await pay_v.validate_and_scroll():
-                return
+        async def do_insert_pay() -> None:
             try:
                 amt = parse_whole_number(pm_a.value or "", "Amount", minimum=1)
-                mode = pm_mode.value or "cash"
+                mode = pm_mode.value or ""
                 txn = "" if mode == "cash" else (pm_txn.value or "").strip()
+                ss_path = None
+                if mode != "cash" and pm_doc.data:
+                    ss_path = await state.api.upload_file(f"{tenant_id}/payments/{uuid.uuid4().hex[:10]}.{pm_doc.ext}", state.access_token, pm_doc.data, pm_doc.content_type)
                 await state.api.insert(
                     "payments",
                     state.access_token,
                     {
                         "tenant_id": tenant_id,
                         "owner_id": owner["id"],
-                        "billing_month": (pm_m.value or current_billing_month()).strip(),
-                        "expected_rent": int(float(tenant.get("monthly_rent") or 0)),
+                        "billing_month": (pm_m.value or month_curr).strip(),
+                        "expected_rent": int(eff_rent),
                         "amount_paid": amt,
                         "payment_method": mode,
-                        "payment_date": date.today().isoformat(),
+                        "payment_date": (pm_d.value or today_ist_iso()).strip(),
                         "transaction_id": txn,
+                        "screenshot_path": ss_path,
+                        "reference_note": (pm_note.value or "").strip(),
                         "logged_by_user_id": owner["id"],
                         "logged_by_role": "owner",
                     },
@@ -552,12 +648,18 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             except Exception as exc:
                 show_api_error(state, exc)
 
+        async def add_pay(e: ft.ControlEvent) -> None:
+            if not await pay_v.validate_and_scroll():
+                return
+            summary_txt = f"{tenant['full_name']} • {(pm_m.value or '').strip()} • ₹{pm_a.value} • {payment_method_label(pm_mode.value or '', lang)}"
+            show_confirm(state, "Confirm Payment Details", summary_txt, "Record Payment", do_insert_pay, danger=False)
+
         pay_btn.on_click = add_pay
-        controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_a, pm_mode, pm_txn_box, pay_btn]))
+        controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_d, pm_a, pm_mode, pm_txn_box, pm_note, pay_btn]))
 
         # Vacate notice & Confirm Vacated (only after profile approval)
         if tenant.get("approval_status") == "approved":
-            vd_f = text_field(t("vacate_date", lang), value=str(tenant.get("vacate_date") or date.today().isoformat()))
+            vd_f = text_field(t("vacate_date", lang), value=str(tenant.get("vacate_date") or today_ist_iso()))
             vr_f = text_field(t("vacate_reason", lang), value=str(tenant.get("vacate_reason") or ""))
 
             async def do_set_vac(e: ft.ControlEvent) -> None:
@@ -658,8 +760,52 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
     controls.append(card(mem_ctrls))
 
     pay_ctrls: List[ft.Control] = [ft.Text(f"Payments ({len(payments)})", weight=ft.FontWeight.BOLD)]
-    for p in payments[:10]:
-        pay_ctrls.append(ft.Text(f"• {p['billing_month']} — ₹{format_inr(p['amount_paid'])} ({p['payment_method']}) [{p.get('approval_status')}]", size=13))
+    for p in payments[:25]:
+        p_btns: List[ft.Control] = [
+            ft.OutlinedButton(content=t("view_receipt", lang), on_click=lambda _e, pay=p: state.page.run_task(show_receipt_dialog, state, pay)),
+        ]
+        if not is_vacated and p.get("approval_status") == "pending":
+            async def _app_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
+                try:
+                    await state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""})
+                    show_snack(state, "Payment approved!")
+                    await _render_tenant_detail(state, owner, tenant_id)
+                except Exception as exc:
+                    show_api_error(state, exc)
+
+            def _rej_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
+                async def _send(rs: str) -> None:
+                    try:
+                        await state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs})
+                        show_snack(state, "Payment rejected!")
+                        await _render_tenant_detail(state, owner, tenant_id)
+                    except Exception as exc:
+                        show_api_error(state, exc)
+                show_reason_dialog(state, t("reject", lang), t("reason_required", lang), t("reject", lang), _send, danger=True)
+
+            p_btns.append(ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=_app_p))
+            p_btns.append(ft.OutlinedButton(content=t("reject", lang), on_click=_rej_p))
+        elif not is_vacated and p.get("approval_status") == "approved":
+            def _rev_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
+                async def _send(rs: str) -> None:
+                    try:
+                        await state.api.rpc("owner_reverse_payment", state.access_token, {"p_payment_id": pid, "p_reason": rs})
+                        show_snack(state, "Payment reversed!")
+                        await _render_tenant_detail(state, owner, tenant_id)
+                    except Exception as exc:
+                        show_api_error(state, exc)
+                show_reason_dialog(state, t("reverse_payment", lang), t("reason_required", lang), t("reverse_payment", lang), _send, danger=False)
+
+            p_btns.append(ft.OutlinedButton(content=t("reverse_payment", lang), on_click=_rev_p))
+        pay_ctrls.append(
+            ft.Column(
+                [
+                    wrap_row([ft.Text(f"• {p['billing_month']} — ₹{format_inr(p['amount_paid'])} ({payment_method_label(p['payment_method'], lang)})", size=13, weight=ft.FontWeight.W_600), status_badge(p.get("approval_status", "pending"), lang)]),
+                    wrap_row(p_btns),
+                ],
+                spacing=4,
+            )
+        )
     controls.append(card(pay_ctrls))
 
     body.controls = controls
@@ -709,11 +855,15 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         await _render_tenant_detail(state, owner, sub[1])
         return
 
-    month = current_billing_month()
+    month = str(cache.get("pay_month") or current_billing_month())
     active_tenants = cache["active_tenants"]
     old_tenants = cache["old_tenants"]
     members = cache["members"]
     payments = cache["payments"]
+    payments_total = int(cache.get("payments_total") or len(payments))
+    summary = cache.get("summary") or {}
+    totals = summary.get("totals") or {}
+    summary_by_tid = {str(r["id"]): r for r in (summary.get("tenants") or []) if r.get("id")}
 
     mem_by_t: Dict[str, List[Dict[str, Any]]] = {}
     for m in members:
@@ -743,22 +893,29 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
     controls: List[ft.Control] = []
 
     if state.owner_tab == 0:
-        total_collected = sum(paid_month.values())
-        controls.append(
-            card(
+        total_collected = float(totals.get("total_approved_collected_month")) if "total_approved_collected_month" in totals else sum(paid_month.values())
+        total_expected = float(totals.get("total_expected_month") or sum(float(x.get("monthly_rent") or 0) for x in active_tenants))
+        total_pend_amt = float(totals.get("total_pending_all") or 0)
+        total_out_amt = float(totals.get("total_outstanding") or 0)
+        as_of_str = str(summary.get("as_of_ist") or today_ist_iso())
+        hero_items: List[ft.Control] = [
+            wrap_row(
                 [
-                    wrap_row(
-                        [
-                            ft.Text(f"{owner['property_name']} ({owner['owner_code']})", size=16, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                            ft.TextButton(content=ft.Text("Settings", color="#B9D1EE"), on_click=lambda _: state.extra.update({"owner_subview": "settings"}) or state.page.run_task(render_owner_screen, state)),
-                        ]
-                    ),
-                    ft.Text(f"Active Tenants: {len(active_tenants)}  •  {month} Collected: ₹{format_inr(total_collected)}", size=13, color="#DCE8FA"),
-                ],
-                bgcolor=NAVY,
-                border_color=NAVY,
+                    ft.Text(f"{owner['property_name']} ({owner['owner_code']})", size=16, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+                    ft.TextButton(content=ft.Text("Settings", color="#B9D1EE"), on_click=lambda _: state.extra.update({"owner_subview": "settings"}) or state.page.run_task(render_owner_screen, state)),
+                ]
+            ),
+            ft.Text(f"Active: {int(totals.get('active_tenants') or len(active_tenants))} • Collected ({month}): ₹{format_inr(total_collected)} / ₹{format_inr(total_expected)}", size=13, color="#DCE8FA"),
+            ft.Text(f"Due: ₹{format_inr(total_out_amt)}  •  As of {as_of_str} IST", size=11, color="#B9D1EE"),
+        ]
+        if total_pend_amt > 0:
+            hero_items.append(
+                ft.TextButton(
+                    content=ft.Text(f"{t('pending_approval_amt', lang)}: ₹{format_inr(total_pend_amt)} →", color="#FDE68A", weight=ft.FontWeight.BOLD),
+                    on_click=lambda _: setattr(state, "owner_tab", 1) or state.page.run_task(render_owner_screen, state),
+                )
             )
-        )
+        controls.append(card(hero_items, bgcolor=NAVY, border_color=NAVY))
 
         vacate_alerts = [it for it in active_tenants if it.get("vacate_date")]
         if vacate_alerts:
@@ -794,26 +951,49 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                 blob = f"{item.get('full_name','')} {item.get('room_number','')} {item.get('phone','')} {item.get('tenant_code','')} {m_names}".lower()
                 if q and q not in blob:
                     continue
-                paid = paid_month.get(item["id"], 0.0)
-                rent = float(item.get("monthly_rent") or 0)
-                m_stat = "paid" if (paid >= rent and rent > 0) else ("partial" if paid > 0 else "unpaid")
+                s_row = summary_by_tid.get(item["id"])
+                if s_row:
+                    paid = float(s_row.get("paid_curr") or 0)
+                    rent = float(s_row.get("effective_rent_today") if s_row.get("effective_rent_today") is not None else (item.get("monthly_rent") or 0))
+                    m_stat = str(s_row.get("month_status") or "rent_not_set")
+                    pend_amt = float(s_row.get("pending_all") or 0)
+                    net_due_card = float(s_row.get("net_balance_due") or 0)
+                    adv_card = float(s_row.get("advance_balance") or 0)
+                    is_ov = bool(s_row.get("is_overdue"))
+                else:
+                    paid = paid_month.get(item["id"], 0.0)
+                    rent = float(item.get("monthly_rent") or 0)
+                    m_stat = "rent_not_set" if rent <= 0 else ("paid" if paid >= rent else ("partial" if paid > 0 else "unpaid"))
+                    pend_amt = 0.0
+                    net_due_card = max(0.0, rent - paid)
+                    adv_card = max(0.0, paid - rent)
+                    is_ov = False
                 approved_mems = sum(1 for m in m_list if m.get("status") == "approved")
 
                 def open_t(_e: ft.ControlEvent, tid_val: str = item["id"]) -> None:
                     state.extra["owner_subview"] = ("tenant_detail", tid_val)
                     state.page.run_task(render_owner_screen, state)
 
+                rent_txt = f"₹{format_inr(rent)}" if rent > 0 else t("rent_not_set", lang)
+                bal_txt = f"Rent: {rent_txt} • Paid ({month}): ₹{format_inr(paid)}"
+                if net_due_card > 0 and m_stat != "rent_not_set":
+                    bal_txt += f" • Due: ₹{format_inr(net_due_card)}"
+                elif adv_card > 0:
+                    bal_txt += f" • Adv: ₹{format_inr(adv_card)}"
+                badges = [
+                    ft.Text(item["full_name"], size=16, weight=ft.FontWeight.BOLD, color=BLUE),
+                    status_badge(item.get("approval_status", "pending"), lang),
+                    status_badge(m_stat, lang),
+                ]
+                if is_ov:
+                    badges.append(status_badge("overdue", lang))
+
                 c = card(
                     [
-                        wrap_row(
-                            [
-                                ft.Text(item["full_name"], size=16, weight=ft.FontWeight.BOLD, color=BLUE),
-                                status_badge(item.get("approval_status", "pending")),
-                                status_badge(m_stat),
-                            ]
-                        ),
+                        wrap_row(badges),
                         ft.Text(f"{item.get('room_number') or '-'}  •  {item.get('tenant_code', '')}  •  People living in room: {1 + approved_mems}", size=12, color=MUTED),
-                        ft.Text(f"Rent: ₹{format_inr(rent)}  •  Paid ({month}): ₹{format_inr(paid)}", size=13, weight=ft.FontWeight.W_600),
+                        ft.Text(bal_txt, size=13, weight=ft.FontWeight.W_600),
+                        ft.Text(f"Pending approval: ₹{format_inr(pend_amt)}", size=12, color=AMBER, weight=ft.FontWeight.BOLD) if pend_amt > 0 else ft.Container(height=0),
                         ft.Text(f"Vacate Date: {item['vacate_date']}", size=12, color=RED, weight=ft.FontWeight.BOLD) if item.get("vacate_date") else ft.Container(height=0),
                     ]
                 )
@@ -868,18 +1048,28 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
 
         for p in pend_c:
             tname = t_map.get(p["tenant_id"], {}).get("full_name", "-")
-            def rev_p(_e: ft.ControlEvent, pid: str = p["id"], dec: str = "approve") -> None:
+            def app_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
                 def mutate(c: Dict[str, Any]) -> None:
                     for row in c["payments"]:
                         if row["id"] == pid:
-                            row["approval_status"] = "approved" if dec == "approve" else "rejected"
-                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
+                            row["approval_status"] = "approved"
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""}), "Payment approved! Syncing...")
+
+            def rej_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
+                def on_reason(rs: str) -> None:
+                    def mutate(c: Dict[str, Any]) -> None:
+                        for row in c["payments"]:
+                            if row["id"] == pid:
+                                row["approval_status"] = "rejected"
+                                row["review_note"] = rs
+                    _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs}), "Payment rejected! Syncing...")
+                show_reason_dialog(state, t("reject", lang), t("reason_required", lang), t("reject", lang), on_reason, danger=True)
+
             p_btns: List[ft.Control] = [
-                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=p["id"]: rev_p(e, i, "approve")),
-                ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=p["id"]: rev_p(e, i, "reject")),
+                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=app_p),
+                ft.OutlinedButton(content=t("reject", lang), on_click=rej_p),
+                ft.OutlinedButton(content=t("view_receipt", lang), on_click=lambda _e, pay=p: state.page.run_task(show_receipt_dialog, state, pay)),
             ]
-            if p.get("screenshot_path"):
-                p_btns.append(ft.OutlinedButton(content="Receipt", on_click=lambda _e, path=p["screenshot_path"]: state.page.run_task(open_doc_url, state, path)))
             p_sub = f"{payment_method_label(p.get('payment_method', 'cash'), lang)} • {p['billing_month']}"
             if p.get("transaction_id"):
                 p_sub += f" • Txn: {p['transaction_id']}"
@@ -890,21 +1080,83 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
 
     elif state.owner_tab == 2:
         t_map = {x["id"]: x["full_name"] for x in active_tenants + old_tenants}
-        for p in payments[:50]:
-            btns: List[ft.Control] = []
-            if p.get("screenshot_path"):
-                btns.append(ft.OutlinedButton(content="Receipt", on_click=lambda _e, path=p["screenshot_path"]: state.page.run_task(open_doc_url, state, path)))
+        p_month_f = text_field(t("billing_month", lang), value=month, hint="YYYY-MM")
+        p_status_dd = ft.Dropdown(
+            label="Status",
+            value=str(state.extra.get("owner_pay_status") or "all"),
+            options=[
+                ft.DropdownOption(key="all", text="All"),
+                ft.DropdownOption(key="pending", text="Pending"),
+                ft.DropdownOption(key="approved", text="Approved"),
+                ft.DropdownOption(key="rejected", text="Rejected"),
+                ft.DropdownOption(key="reversed", text="Reversed"),
+            ],
+            expand=True,
+        )
+        p_q_f = text_field(t("search_hint", lang), value=str(state.extra.get("owner_pay_search") or ""))
+
+        async def apply_pay_filter(_e: ft.ControlEvent) -> None:
+            state.extra["owner_pay_month"] = (p_month_f.value or current_billing_month()).strip()
+            state.extra["owner_pay_status"] = p_status_dd.value or "all"
+            state.extra["owner_pay_search"] = (p_q_f.value or "").strip()
+            state.extra["owner_pay_page"] = 1
+            state.extra["owner_cache"] = await _fetch_owner_data(state)
+            await render_owner_screen(state, from_bg=True)
+
+        total_coll = float(totals.get("total_approved_collected_month") or 0)
+        total_exp = float(totals.get("total_expected_month") or 0)
+        total_due_m = float(totals.get("total_outstanding") or 0)
+        total_pend_m = float(totals.get("total_pending_month") or 0)
+        controls.append(
+            card(
+                [
+                    ft.Text(f"Monthly Overview ({month})", weight=ft.FontWeight.BOLD, size=15, color=NAVY),
+                    ft.Text(f"Collected: ₹{format_inr(total_coll)} / Expected: ₹{format_inr(total_exp)}", size=13, color=GREEN, weight=ft.FontWeight.W_600),
+                    ft.Text(f"Balance Due: ₹{format_inr(total_due_m)} • Pending Approval: ₹{format_inr(total_pend_m)}", size=12, color=AMBER),
+                    wrap_row([p_month_f, p_status_dd]),
+                    p_q_f,
+                    ft.FilledButton(content="Filter / Refresh", bgcolor=BLUE, color="#FFFFFF", on_click=apply_pay_filter),
+                ]
+            )
+        )
+        for p in payments:
+            btns: List[ft.Control] = [
+                ft.OutlinedButton(content=t("view_receipt", lang), on_click=lambda _e, pay=p: state.page.run_task(show_receipt_dialog, state, pay)),
+            ]
+            if p.get("approval_status") == "approved":
+                def rev_row(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
+                    def on_rs(rs: str) -> None:
+                        def mutate(c: Dict[str, Any]) -> None:
+                            for row in c["payments"]:
+                                if row["id"] == pid:
+                                    row["approval_status"] = "reversed"
+                                    row["reversal_reason"] = rs
+                        _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_reverse_payment", state.access_token, {"p_payment_id": pid, "p_reason": rs}), "Payment reversed! Syncing...")
+                    show_reason_dialog(state, t("reverse_payment", lang), t("reason_required", lang), t("reverse_payment", lang), on_rs, danger=False)
+                btns.append(ft.OutlinedButton(content=t("reverse_payment", lang), on_click=rev_row))
             controls.append(
                 card(
                     [
-                        wrap_row([ft.Text(f"{t_map.get(p['tenant_id'], '-')} • ₹{format_inr(p['amount_paid'])}", weight=ft.FontWeight.BOLD), status_badge(p.get("approval_status", "approved"))]),
+                        wrap_row([ft.Text(f"{p.get('tenant_name') or t_map.get(p['tenant_id'], '-')} • ₹{format_inr(p['amount_paid'])}", weight=ft.FontWeight.BOLD), status_badge(p.get("approval_status", "approved"), lang)]),
                         ft.Text(f"{p['billing_month']} • {payment_method_label(p['payment_method'], lang)} • {p.get('payment_date','')}", size=12, color=MUTED),
-                        wrap_row(btns) if btns else ft.Container(height=0),
+                        wrap_row(btns),
                     ]
                 )
             )
-        if not controls:
-            controls.append(card([ft.Text("No payments logged yet.", color=MUTED)]))
+        curr_pg = max(1, int(state.extra.get("owner_pay_page") or 1))
+        total_pg = max(1, (payments_total + 24) // 25)
+        if total_pg > 1:
+            async def ch_pg(delta: int) -> None:
+                state.extra["owner_pay_page"] = max(1, min(total_pg, curr_pg + delta))
+                state.extra["owner_cache"] = await _fetch_owner_data(state)
+                await render_owner_screen(state, from_bg=True)
+            controls.append(wrap_row([
+                ft.OutlinedButton(content="← Prev", disabled=curr_pg <= 1, on_click=lambda _: state.page.run_task(ch_pg, -1)),
+                ft.Text(f"Page {curr_pg}/{total_pg} ({payments_total})", size=12, color=MUTED),
+                ft.OutlinedButton(content="Next →", disabled=curr_pg >= total_pg, on_click=lambda _: state.page.run_task(ch_pg, 1)),
+            ]))
+        if not payments:
+            controls.append(card([ft.Text("No matching payments found.", color=MUTED)]))
 
     else:
         controls.append(card([ft.Text("Vacated tenants retained for 6 months (login accounts deleted).", size=13, color=MUTED)]))
