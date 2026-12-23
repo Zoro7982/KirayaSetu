@@ -87,24 +87,25 @@
     var optionsHtml = labels.types.map(function (pair) {
       return '<option value="' + pair[0] + '">' + pair[1] + '</option>';
     }).join("");
+    var pfx = "cm_" + index + "_";
 
     div.innerHTML =
       '<div style="font-weight:800;margin-bottom:8px;color:#0b2545;">' + labels.heading + (index + 1) + '</div>' +
       '<div class="grid-3">' +
-        '<div class="form-group"><label>' + labels.name + '</label>' +
-          '<input name="member_full_name" type="text" required></div>' +
-        '<div class="form-group"><label>' + labels.rel + '</label>' +
-          '<input name="member_relation" type="text" required></div>' +
-        '<div class="form-group"><label>' + labels.age + '</label>' +
-          '<input name="member_age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" required></div>' +
+        '<div class="form-group"><label for="' + pfx + 'name">' + labels.name + '</label>' +
+          '<input id="' + pfx + 'name" name="member_full_name" type="text" required></div>' +
+        '<div class="form-group"><label for="' + pfx + 'rel">' + labels.rel + '</label>' +
+          '<input id="' + pfx + 'rel" name="member_relation" type="text" required></div>' +
+        '<div class="form-group"><label for="' + pfx + 'age">' + labels.age + '</label>' +
+          '<input id="' + pfx + 'age" name="member_age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" required></div>' +
       '</div>' +
       '<div class="grid-3">' +
-        '<div class="form-group"><label>' + labels.idType + '</label>' +
-          '<select name="member_id_type" required>' + optionsHtml + '</select></div>' +
-        '<div class="form-group"><label>' + labels.idNum + '</label>' +
-          '<input name="member_id_number" type="text" required></div>' +
-        '<div class="form-group"><label>' + labels.idFile + '</label>' +
-          '<input name="member_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" required></div>' +
+        '<div class="form-group"><label for="' + pfx + 'idtype">' + labels.idType + '</label>' +
+          '<select id="' + pfx + 'idtype" name="member_id_type" required>' + optionsHtml + '</select></div>' +
+        '<div class="form-group"><label for="' + pfx + 'idnum">' + labels.idNum + '</label>' +
+          '<input id="' + pfx + 'idnum" name="member_id_number" type="text" required></div>' +
+        '<div class="form-group"><label for="' + pfx + 'idfile">' + labels.idFile + '</label>' +
+          '<input id="' + pfx + 'idfile" name="member_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" required></div>' +
       '</div>';
     return div;
   }

@@ -61,7 +61,8 @@
       {% if not tenant %}
       <div class="form-group">
         <label for="login_email">{{ t('set_login_pin_optional') }}</label>
-        <input id="login_email" name="login_email" type="email" value="{{ fd.get('login_email', '') }}" placeholder="Optional tenant@example.com" style="margin-bottom:6px;">
+        <input id="login_email" name="login_email" type="email" value="{{ fd.get('login_email', '') }}" placeholder="Optional tenant@example.com" style="margin-bottom:8px;">
+        <label for="login_password" style="font-size:13px;">{{ t('password_label') }} ({{ 'वैकल्पिक' if lang == 'hi' else 'Optional' }})</label>
         <div class="pwd-wrap">
           <input id="login_password" name="login_password" type="password" minlength="8" placeholder="{{ 'कम से कम 8 अक्षरों का पासवर्ड' if lang == 'hi' else 'Optional min 8-char password' }}">
           <button type="button" class="pwd-toggle" data-pwd-toggle="login_password" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>

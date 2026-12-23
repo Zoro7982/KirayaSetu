@@ -2376,3 +2376,68 @@ def test_phase4_all_steps_owner_admin_and_android_option_b(monkeypatch):
     r_hi = c.get("/admin?tab=all")
     assert r_hi.status_code == 200
     assert "सिस्टम ओवरव्यू" in r_hi.text
+
+
+def test_release_check_accessibility_and_u04_fixes(monkeypatch):
+    """Release check fixes: U04 no nested interactive controls inside <summary>,
+    I01 label-for bindings on login_password and dynamic co-resident inputs,
+    and inline anchor underline styling."""
+    from html.parser import HTMLParser
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    css = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+    assert "a { color: var(--primary); text-decoration: underline;" in css
+
+    js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'label for="\' + pfx + \'name"' in js
+    assert 'id="\' + pfx + \'idfile"' in js
+
+    owner_tf = (BASE_DIR / "templates" / "owner" / "tenant_form.html").read_text(encoding="utf-8")
+    assert 'for="login_password"' in owner_tf
+
+    class _NestedSummaryCheck(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.in_summary = 0
+            self.nested: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs):
+            if tag == "summary":
+                self.in_summary += 1
+            elif self.in_summary > 0 and tag in ("a", "button", "input", "select", "textarea"):
+                self.nested.append(tag)
+
+        def handle_endtag(self, tag: str):
+            if tag == "summary" and self.in_summary > 0:
+                self.in_summary -= 1
+
+    async def fake_rpc(fn, token=None, params=None):
+        if fn == "get_admin_dashboard_summary":
+            return {"total_approved_payments_all_time": 1000, "as_of_ist": "2026-12-23"}
+        return {}
+
+    async def fake_select(table, access_token=None, filters=None, single=False, **kwargs):
+        if table == "owners":
+            return [{
+                "id": "o1", "owner_code": "OWN-1", "full_name": "Patel", "phone": "9800000001",
+                "property_name": "Niwas", "property_address": "Road", "approval_status": "approved",
+                "is_active": True,
+            }]
+        return None if single else []
+
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    adm_cookie = encode_signed_cookie({
+        "access_token": "tok", "refresh_token": "r", "role": "admin",
+        "user_id": "adm-1", "email_verified": True, "expires_at": 9999999999,
+    })
+    c = TestClient(app)
+    c.cookies.set(SESSION_COOKIE, adm_cookie)
+    res = c.get("/admin?tab=all")
+    assert res.status_code == 200
+    assert 'role="dialog" aria-modal="true"' in res.text
+    chk = _NestedSummaryCheck()
+    chk.feed(res.text)
+    assert chk.nested == [], f"Nested interactive controls in <summary>: {chk.nested}"
+

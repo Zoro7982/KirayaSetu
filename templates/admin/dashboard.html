@@ -389,49 +389,52 @@
 </section>
 
 {% for ow in non_active_owners %}
-<details class="card" data-optimistic-id="owner-{{ ow.id }}" open>
-  <summary style="cursor:pointer;list-style:none;">
-    <div class="row-between">
-      <div>
-        <strong style="font-size:17px;color:var(--text);">{{ ow.full_name }}</strong>
-        <span class="badge badge-info">{{ ow.owner_code }}</span>
-        <span class="badge badge-rejected">{{ 'निष्क्रिय' if lang == 'hi' else 'Non-Active' }}</span>
-        <div class="muted" style="font-size:13px;margin-top:3px;">
-          {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
-          &bull; {{ ow.phone }}
-          &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
-          &bull; {{ t('nav_payments') }}: <strong>{{ ow.payments|length }}</strong>
-        </div>
-        {% if ow.deactivated_at %}
-        <div class="muted" style="font-size:12px;">
-          {{ 'निष्क्रिय करने की तिथि:' if lang == 'hi' else 'Deactivated:' }} {{ ow.deactivated_at[:10] }}
-        </div>
-        {% endif %}
+<div class="card" data-optimistic-id="owner-{{ ow.id }}">
+  <div class="row-between">
+    <div>
+      <strong style="font-size:17px;color:var(--text);">{{ ow.full_name }}</strong>
+      <span class="badge badge-info">{{ ow.owner_code }}</span>
+      <span class="badge badge-rejected">{{ 'निष्क्रिय' if lang == 'hi' else 'Non-Active' }}</span>
+      <div class="muted" style="font-size:13px;margin-top:3px;">
+        {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
+        &bull; {{ ow.phone }}
+        &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
+        &bull; {{ t('nav_payments') }}: <strong>{{ ow.payments|length }}</strong>
       </div>
-      <div class="inline-actions">
-        <form method="post" action="/admin/owners/{{ ow.id }}/restore" data-optimistic-remove="owner-{{ ow.id }}" style="margin:0;">
-          <button type="submit" class="btn btn-success btn-sm">{{ t('admin_restore_owner_btn') }}</button>
-        </form>
-        <button type="button" class="btn btn-danger btn-sm"
-                onclick="openAdminActionModal('/admin/owners/{{ ow.id }}/delete', '{{ ow.full_name|e }} ({{ ow.owner_code|e }} — {{ ow.tenants|length }} tenants)', '{{ t('admin_perm_delete_owner_btn')|e }}', '{{ t('admin_perm_delete_owner_warning')|e }}', '{{ t('admin_perm_delete_owner_btn')|e }}', '/admin?tab=non_active', 'owner-{{ ow.id }}')">
-          {{ t('admin_perm_delete_owner_btn') }}
-        </button>
+      {% if ow.deactivated_at %}
+      <div class="muted" style="font-size:12px;">
+        {{ 'निष्क्रिय करने की तिथि:' if lang == 'hi' else 'Deactivated:' }} {{ ow.deactivated_at[:10] }}
       </div>
+      {% endif %}
     </div>
-  </summary>
+    <div class="inline-actions">
+      <form method="post" action="/admin/owners/{{ ow.id }}/restore" data-optimistic-remove="owner-{{ ow.id }}" style="margin:0;">
+        <button type="submit" class="btn btn-success btn-sm">{{ t('admin_restore_owner_btn') }}</button>
+      </form>
+      <button type="button" class="btn btn-danger btn-sm"
+              onclick="openAdminActionModal('/admin/owners/{{ ow.id }}/delete', '{{ ow.full_name|e }} ({{ ow.owner_code|e }} — {{ ow.tenants|length }} tenants)', '{{ t('admin_perm_delete_owner_btn')|e }}', '{{ t('admin_perm_delete_owner_warning')|e }}', '{{ t('admin_perm_delete_owner_btn')|e }}', '/admin?tab=non_active', 'owner-{{ ow.id }}')">
+        {{ t('admin_perm_delete_owner_btn') }}
+      </button>
+    </div>
+  </div>
 
   {% if ow.tenants %}
-  <hr class="divider">
-  <h3 class="section-h2" style="font-size:15px;">{{ 'जुड़े हुए किरायेदार' if lang == 'hi' else 'Linked Tenants' }} ({{ ow.tenants|length }})</h3>
-  {% for item in ow.tenants %}
-  <div class="tenant-item" style="margin-bottom:6px;">
-    <strong>{{ item.full_name }}</strong> ({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})
-    &bull; {{ t('mobile_number') }}: {{ item.phone or '-' }}
-    &bull; {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }}
-  </div>
-  {% endfor %}
+  <details style="margin-top:10px;" open>
+    <summary style="cursor:pointer;font-weight:700;font-size:14px;color:var(--primary-dark);">
+      {{ 'जुड़े हुए किरायेदार' if lang == 'hi' else 'Linked Tenants' }} ({{ ow.tenants|length }})
+    </summary>
+    <div style="margin-top:8px;">
+    {% for item in ow.tenants %}
+    <div class="tenant-item" style="margin-bottom:6px;">
+      <strong>{{ item.full_name }}</strong> ({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})
+      &bull; {{ t('mobile_number') }}: {{ item.phone or '-' }}
+      &bull; {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }}
+    </div>
+    {% endfor %}
+    </div>
+  </details>
   {% endif %}
-</details>
+</div>
 {% endfor %}
 
 {% elif tab == 'deleted' %}
@@ -492,37 +495,38 @@
 {% endif %}
 
 {% for ow in owners %}
-<details class="card" data-admin-owner-block="1" data-optimistic-id="owner-{{ ow.id }}" data-search="{{ ow.search_blob }}">
-  <summary style="cursor:pointer;list-style:none;">
-    <div class="row-between">
-      <div>
-        <strong style="font-size:17px;color:var(--text);">{{ ow.full_name }}</strong>
-        <span class="badge badge-info">{{ ow.owner_code }}</span>
-        <span class="badge badge-{{ ow.approval_status }}">{{ t('status_' ~ ow.approval_status) }}</span>
-        <div class="muted" style="font-size:13px;margin-top:3px;">
-          {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
-          &bull; <a href="tel:{{ ow.phone }}">{{ ow.phone }}</a>
-          &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
-          &bull; {{ t('nav_payments') }}: <strong>{{ ow.payments|length }}</strong>
-        </div>
-      </div>
-      <div class="inline-actions">
-        <a href="/admin/owners/{{ ow.id }}/edit" onclick="event.stopPropagation();" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
-        <form method="post" action="/admin/impersonate" onclick="event.stopPropagation();" style="margin:0;">
-          <input type="hidden" name="target_role" value="owner">
-          <input type="hidden" name="target_id" value="{{ ow.id }}">
-          <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
-        </form>
-        <button type="button" class="btn btn-outline btn-sm" style="color:var(--danger);border-color:#f4b8b5;"
-                onclick="event.preventDefault(); event.stopPropagation(); openAdminActionModal('/admin/owners/{{ ow.id }}/deactivate', '{{ ow.full_name|e }} ({{ ow.owner_code|e }})', '{{ t('admin_remove_owner_btn')|e }}', '{{ t('admin_remove_owner_warning')|e }}', '{{ t('admin_confirm_remove_owner_btn')|e }}', '/admin?tab=all', 'owner-{{ ow.id }}')">
-          {{ t('admin_remove_owner_btn') }}
-        </button>
-        <span class="muted" style="font-size:13px;">{{ 'खोलने के लिए क्लिक करें' if lang == 'hi' else 'Click to expand' }} &#9662;</span>
+<div class="card" data-admin-owner-block="1" data-optimistic-id="owner-{{ ow.id }}" data-search="{{ ow.search_blob }}">
+  <div class="row-between">
+    <div>
+      <strong style="font-size:17px;color:var(--text);">{{ ow.full_name }}</strong>
+      <span class="badge badge-info">{{ ow.owner_code }}</span>
+      <span class="badge badge-{{ ow.approval_status }}">{{ t('status_' ~ ow.approval_status) }}</span>
+      <div class="muted" style="font-size:13px;margin-top:3px;">
+        {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
+        &bull; <a href="tel:{{ ow.phone }}">{{ ow.phone }}</a>
+        &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
+        &bull; {{ t('nav_payments') }}: <strong>{{ ow.payments|length }}</strong>
       </div>
     </div>
-  </summary>
+    <div class="inline-actions">
+      <a href="/admin/owners/{{ ow.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
+      <form method="post" action="/admin/impersonate" style="margin:0;">
+        <input type="hidden" name="target_role" value="owner">
+        <input type="hidden" name="target_id" value="{{ ow.id }}">
+        <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
+      </form>
+      <button type="button" class="btn btn-outline btn-sm" style="color:var(--danger);border-color:#f4b8b5;"
+              onclick="openAdminActionModal('/admin/owners/{{ ow.id }}/deactivate', '{{ ow.full_name|e }} ({{ ow.owner_code|e }})', '{{ t('admin_remove_owner_btn')|e }}', '{{ t('admin_remove_owner_warning')|e }}', '{{ t('admin_confirm_remove_owner_btn')|e }}', '/admin?tab=all', 'owner-{{ ow.id }}')">
+        {{ t('admin_remove_owner_btn') }}
+      </button>
+    </div>
+  </div>
 
-  <hr class="divider">
+  <details style="margin-top:10px;">
+    <summary style="cursor:pointer;font-weight:700;font-size:14px;color:var(--primary-dark);padding:4px 0;">
+      {{ ('किरायेदार व भुगतान देखें' if lang == 'hi' else 'View Tenants & Payments') }} ({{ ow.tenants|length }} / {{ ow.payments|length }}) &#9662;
+    </summary>
+    <hr class="divider">
   <h3 class="section-h2" style="font-size:15px;">{{ t('nav_tenants') }} ({{ ow.tenants|length }})</h3>
   {% if not ow.tenants %}
     <p class="muted">{{ 'कोई किरायेदार नहीं है।' if lang == 'hi' else 'No tenants under this owner.' }}</p>
@@ -616,12 +620,13 @@
     </div>
   </div>
   {% endfor %}
-</details>
+  </details>
+</div>
 {% endfor %}
 {% endif %}
 
 <!-- Admin Action Warning Popup Modal -->
-<div id="admin-delete-modal" style="display:none;position:fixed;inset:0;background:rgba(11,37,69,0.65);z-index:999;align-items:center;justify-content:center;padding:16px;">
+<div id="admin-delete-modal" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title" style="display:none;position:fixed;inset:0;background:rgba(11,37,69,0.65);z-index:999;align-items:center;justify-content:center;padding:16px;">
   <div class="card" style="max-width:460px;width:100%;border:2px solid var(--danger);margin:0;">
     <h3 class="section-h2" id="admin-modal-title" style="color:var(--danger);">{{ t('admin_delete_tenant_btn') }}</h3>
     <p id="admin-delete-target" style="font-weight:700;margin:0 0 8px 0;"></p>
@@ -629,7 +634,7 @@
     <form id="admin-delete-form" method="post" action="" data-optimistic-remove="">
       <input type="hidden" name="redirect_to" id="admin-delete-redirect" value="/admin">
       <div class="row-between">
-        <button type="button" class="btn btn-outline" onclick="closeAdminDeleteModal()">{{ t('back') }}</button>
+        <button type="button" id="admin-modal-cancel" class="btn btn-outline" onclick="closeAdminDeleteModal()">{{ t('back') }}</button>
         <button type="submit" class="btn btn-danger" id="admin-modal-confirm">{{ t('admin_confirm_delete_btn') }}</button>
       </div>
     </form>
@@ -637,9 +642,11 @@
 </div>
 
 <script>
+var _adminModalPrevFocus = null;
 function openAdminActionModal(actionUrl, label, title, warningText, confirmText, redirectTo, optimisticId) {
   var modal = document.getElementById('admin-delete-modal');
   var form = document.getElementById('admin-delete-form');
+  _adminModalPrevFocus = document.activeElement;
   document.getElementById('admin-modal-title').textContent = title;
   document.getElementById('admin-delete-target').textContent = label;
   document.getElementById('admin-modal-warning').textContent = warningText;
@@ -648,6 +655,8 @@ function openAdminActionModal(actionUrl, label, title, warningText, confirmText,
   form.setAttribute('data-optimistic-remove', optimisticId || '');
   document.getElementById('admin-delete-redirect').value = redirectTo || '/admin';
   modal.style.display = 'flex';
+  var cancelBtn = document.getElementById('admin-modal-cancel');
+  if (cancelBtn) cancelBtn.focus();
 }
 function openAdminDeleteModal(tenantId, label, redirectTo) {
   openAdminActionModal(
@@ -662,7 +671,16 @@ function openAdminDeleteModal(tenantId, label, redirectTo) {
 }
 function closeAdminDeleteModal() {
   document.getElementById('admin-delete-modal').style.display = 'none';
+  if (_adminModalPrevFocus && typeof _adminModalPrevFocus.focus === 'function') {
+    _adminModalPrevFocus.focus();
+  }
 }
+document.addEventListener('keydown', function (ev) {
+  var modal = document.getElementById('admin-delete-modal');
+  if (ev.key === 'Escape' && modal && modal.style.display !== 'none') {
+    closeAdminDeleteModal();
+  }
+});
 </script>
 
 {% endblock %}
