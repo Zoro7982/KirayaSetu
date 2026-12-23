@@ -874,6 +874,7 @@ async def auth_google_start(
             "redirect_to": redirect_uri,
             "code_challenge": challenge,
             "code_challenge_method": "s256",
+            "prompt": "select_account",
         }
     )
     authorize_url = f"{settings.supabase_url}/auth/v1/authorize?{params}"

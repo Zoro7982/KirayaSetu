@@ -2643,3 +2643,13 @@ def test_track_a_android_parity_flows(monkeypatch):
 
     asyncio.run(_run())
 
+
+def test_google_oauth_forces_account_selector():
+    c = TestClient(app)
+    res = c.get("/auth/google", follow_redirects=False)
+    assert res.status_code == 302
+    loc = res.headers.get("location", "")
+    assert "/auth/v1/authorize?" in loc
+    assert "provider=google" in loc
+    assert "prompt=select_account" in loc
+
