@@ -38,170 +38,224 @@
     {{ 'सही जानकारी भरें और कोई भी मान्य पहचान पत्र (आधार या वोटर/पैन/डीएल/पासपोर्ट/राशन कार्ड, केवल JPG या PDF, अधिकतम 2 MB) अपलोड करें। यह जानकारी मकान मालिक द्वारा जाँची व मंज़ूर की जाएगी।' if lang == 'hi' else 'Enter your details and upload any approved ID (Aadhaar, Voter ID, PAN, Driving License, Passport, or Ration Card — JPG or PDF only, max 2 MB). Subject to Owner approval.' }}
   </p>
 
-  <form method="post" action="/tenant/profile" enctype="multipart/form-data" data-compress-uploads="1">
+  <form method="post" action="/tenant/profile" enctype="multipart/form-data" data-compress-uploads="1" {% if not tenant %}data-onb-wizard="1"{% endif %}>
     <input type="hidden" name="idempotency_key" value="{{ fd.get('idempotency_key') or idempotency_key or '' }}">
-    <div class="grid-2">
-      <div class="form-group">
-        <label for="full_name">{{ t('full_name') }} *</label>
-        <input id="full_name" name="full_name" type="text" autocomplete="name" required value="{{ fd.get('full_name') if fd.get('full_name') is not none else (tenant.full_name if tenant else (default_name or '')) }}">
-      </div>
-      <div class="form-group">
-        <label for="room_number">{{ t('room_number') }}</label>
-        <input id="room_number" name="room_number" type="text" value="{{ fd.get('room_number') if fd.get('room_number') is not none else (tenant.room_number or '' if tenant else '') }}" placeholder="{{ 'जैसे: कमरा 2' if lang == 'hi' else 'e.g. Room 2' }}">
-      </div>
-    </div>
 
-    <div class="grid-2">
-      <div class="form-group">
-        <label for="hometown">{{ t('hometown') }} *</label>
-        <input id="hometown" name="hometown" type="text" required value="{{ fd.get('hometown') if fd.get('hometown') is not none else (tenant.hometown or '' if tenant else '') }}">
-      </div>
-      <div class="form-group">
-        <label for="last_location">{{ t('last_location') }} *</label>
-        <input id="last_location" name="last_location" type="text" required value="{{ fd.get('last_location') if fd.get('last_location') is not none else (tenant.last_location or '' if tenant else '') }}">
-      </div>
-    </div>
+    {% if not tenant %}
+    <nav class="wizard-steps" aria-label="{{ 'प्रोफ़ाइल चरण' if lang == 'hi' else 'Onboarding Steps' }}">
+      <button type="button" class="wizard-step-btn active" data-wizard-goto="1" aria-current="step"><span class="ws-num">1</span><span>{{ 'निजी' if lang == 'hi' else 'Personal' }}</span></button>
+      <button type="button" class="wizard-step-btn" data-wizard-goto="2"><span class="ws-num">2</span><span>{{ 'पहचान' if lang == 'hi' else 'Identity' }}</span></button>
+      <button type="button" class="wizard-step-btn" data-wizard-goto="3"><span class="ws-num">3</span><span>{{ 'आपात' if lang == 'hi' else 'Contact' }}</span></button>
+      <button type="button" class="wizard-step-btn" data-wizard-goto="4"><span class="ws-num">4</span><span>{{ 'सदस्य' if lang == 'hi' else 'People' }}</span></button>
+      <button type="button" class="wizard-step-btn" data-wizard-goto="5"><span class="ws-num">5</span><span>{{ 'समीक्षा' if lang == 'hi' else 'Review' }}</span></button>
+    </nav>
+    {% endif %}
 
-    <hr class="divider">
-    <h2 class="section-h2">{{ 'पहचान पत्र विवरण' if lang == 'hi' else 'Identity Document' }}</h2>
-    <div class="grid-3">
-      <div class="form-group">
-        <label for="primary_id_type">{{ t('primary_id_type') }}</label>
-        <select id="primary_id_type" name="primary_id_type" data-primary-id-select="primary_id_number" required>
-          {% for code in approved_primary_id_types %}
-          <option value="{{ code }}" {{ 'selected' if cur_primary_type == code else '' }}>{{ id_type_label(code) }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <div class="form-group">
-        <label for="primary_id_number">{{ t('primary_id_number') }}</label>
-        <input id="primary_id_number"
-               name="primary_id_number"
-               type="text"
-               data-primary-id-number="1"
-               {% if cur_primary_type == 'aadhaar' %}inputmode="numeric" pattern="[0-9]{12}" maxlength="12"{% else %}minlength="4"{% endif %}
-               required
-               value="{{ cur_primary_num or '' }}"
-               placeholder="{{ '12 digits for Aadhaar or ID number' if lang == 'en' else 'आधार हेतु 12 अंक या आईडी नंबर' }}">
-      </div>
-      <div class="form-group">
-        <label for="aadhaar_file">{{ t('primary_id_upload') }} {{ '' if cur_doc else '*' }}</label>
-        <input id="aadhaar_file" name="aadhaar_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" {{ '' if cur_doc else 'required' }}>
-        {% if cur_doc %}
-        <div class="help-text"><a href="/docs/{{ cur_doc }}" target="_blank">{{ t('view_doc') }}</a></div>
-        {% endif %}
-      </div>
-    </div>
-
-    <details class="details-card" {{ 'open' if cur_sec_type or cur_sec_num else '' }}>
-      <summary>{{ 'अतिरिक्त पहचान पत्र जोड़ें (वैकल्पिक)' if lang == 'hi' else 'Optional Secondary ID' }}</summary>
-      <div class="grid-3" style="margin-top:10px;">
+    <div class="wizard-step" {% if not tenant %}data-wizard-step="1"{% endif %}>
+      <h2 class="section-h2">{{ '1. व्यक्तिगत व पता विवरण' if lang == 'hi' else '1. Personal & Address Details' }}</h2>
+      <div class="grid-2">
         <div class="form-group">
-          <label for="secondary_id_type">{{ t('secondary_id_type') }}</label>
-          <select id="secondary_id_type" name="secondary_id_type">
-            <option value="">-- {{ 'कोई नहीं' if lang == 'hi' else 'None' }} --</option>
-            {% for code in ['voter_id', 'pan', 'driving_license', 'ration_card', 'passport', 'other'] %}
-            <option value="{{ code }}" {{ 'selected' if cur_sec_type == code else '' }}>{{ id_type_label(code) }}</option>
+          <label for="full_name">{{ t('full_name') }} *</label>
+          <input id="full_name" name="full_name" type="text" autocomplete="name" required value="{{ fd.get('full_name') if fd.get('full_name') is not none else (tenant.full_name if tenant else (default_name or '')) }}">
+        </div>
+        <div class="form-group">
+          <label for="room_number">{{ t('room_number') }}</label>
+          <input id="room_number" name="room_number" type="text" value="{{ fd.get('room_number') if fd.get('room_number') is not none else (tenant.room_number or '' if tenant else '') }}" placeholder="{{ 'जैसे: कमरा 2' if lang == 'hi' else 'e.g. Room 2' }}">
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="hometown">{{ t('hometown') }} *</label>
+          <input id="hometown" name="hometown" type="text" required value="{{ fd.get('hometown') if fd.get('hometown') is not none else (tenant.hometown or '' if tenant else '') }}">
+        </div>
+        <div class="form-group">
+          <label for="last_location">{{ t('last_location') }} *</label>
+          <input id="last_location" name="last_location" type="text" required value="{{ fd.get('last_location') if fd.get('last_location') is not none else (tenant.last_location or '' if tenant else '') }}">
+        </div>
+      </div>
+      {% if not tenant %}
+      <div class="wizard-nav">
+        <span></span>
+        <button type="button" class="btn btn-primary" data-wizard-next="1">{{ 'आगे बढ़ें →' if lang == 'hi' else 'Next →' }}</button>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="wizard-step" {% if not tenant %}data-wizard-step="2"{% endif %}>
+      {% if tenant %}<hr class="divider">{% endif %}
+      <h2 class="section-h2">{{ ('2. ' if not tenant else '') ~ ('पहचान पत्र विवरण' if lang == 'hi' else 'Identity Document') }}</h2>
+      <div class="grid-3">
+        <div class="form-group">
+          <label for="primary_id_type">{{ t('primary_id_type') }}</label>
+          <select id="primary_id_type" name="primary_id_type" data-primary-id-select="primary_id_number" required>
+            {% for code in approved_primary_id_types %}
+            <option value="{{ code }}" {{ 'selected' if cur_primary_type == code else '' }}>{{ id_type_label(code) }}</option>
             {% endfor %}
           </select>
         </div>
         <div class="form-group">
-          <label for="secondary_id_number">{{ t('secondary_id_number') }}</label>
-          <input id="secondary_id_number" name="secondary_id_number" type="text" value="{{ cur_sec_num or '' }}">
+          <label for="primary_id_number">{{ t('primary_id_number') }}</label>
+          <input id="primary_id_number"
+                 name="primary_id_number"
+                 type="text"
+                 data-primary-id-number="1"
+                 {% if cur_primary_type == 'aadhaar' %}inputmode="numeric" pattern="[0-9]{12}" maxlength="12"{% else %}minlength="4"{% endif %}
+                 required
+                 value="{{ cur_primary_num or '' }}"
+                 placeholder="{{ '12 digits for Aadhaar or ID number' if lang == 'en' else 'आधार हेतु 12 अंक या आईडी नंबर' }}">
         </div>
         <div class="form-group">
-          <label for="secondary_id_file">{{ t('secondary_id_upload') }}</label>
-          <input id="secondary_id_file" name="secondary_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
+          <label for="aadhaar_file">{{ t('primary_id_upload') }} {{ '' if cur_doc else '*' }}</label>
+          <input id="aadhaar_file" name="aadhaar_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" {{ '' if cur_doc else 'required' }}>
+          {% if cur_doc %}
+          <div class="help-text"><a href="/docs/{{ cur_doc }}" target="_blank">{{ t('view_doc') }}</a></div>
+          {% endif %}
         </div>
       </div>
-    </details>
 
-    <hr class="divider">
-    <h2 class="section-h2">{{ t('emergency_contact_title') }}</h2>
-    <div class="grid-3">
-      <div class="form-group">
-        <label for="emergency_contact_name">{{ t('emergency_contact_name') }} *</label>
-        <input id="emergency_contact_name" name="emergency_contact_name" type="text" required value="{{ fd.get('emergency_contact_name') if fd.get('emergency_contact_name') is not none else (tenant.emergency_contact_name or '' if tenant else '') }}">
-      </div>
-      <div class="form-group">
-        <label for="emergency_contact_relation">{{ t('emergency_contact_relation') }}</label>
-        <input id="emergency_contact_relation" name="emergency_contact_relation" type="text" value="{{ fd.get('emergency_contact_relation') if fd.get('emergency_contact_relation') is not none else (tenant.emergency_contact_relation or '' if tenant else '') }}">
-      </div>
-      <div class="form-group">
-        <label for="emergency_contact_phone">{{ t('emergency_contact_phone') }} *</label>
-        <input id="emergency_contact_phone" name="emergency_contact_phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ fd.get('emergency_contact_phone') if fd.get('emergency_contact_phone') is not none else (tenant.emergency_contact_phone or '' if tenant else '') }}">
-      </div>
-    </div>
-
-    {% if not tenant %}
-    <hr class="divider">
-    <h2 class="section-h2">{{ t('people_living_with_you') }}</h2>
-    <div class="choice-pills" data-living-group="tenant_num_people">
-      <button type="button" class="choice-pill {{ 'active' if cur_num_cr|string == '0' else '' }}" data-living-choice="alone" aria-pressed="{{ 'true' if cur_num_cr|string == '0' else 'false' }}">
-        {{ t('live_alone_choice') }}
-      </button>
-      <button type="button" class="choice-pill {{ 'active' if (cur_num_cr|string) not in ['', '0'] else '' }}" data-living-choice="others" aria-pressed="{{ 'true' if (cur_num_cr|string) not in ['', '0'] else 'false' }}">
-        {{ t('live_with_others_choice') }}
-      </button>
-    </div>
-
-    <div class="form-group">
-      <label for="tenant_num_people">{{ t('num_people_tenant_pov') }}</label>
-      <input id="tenant_num_people"
-             name="num_co_residents"
-             type="number"
-             inputmode="numeric"
-             pattern="[0-9]*"
-             step="1"
-             min="0"
-             max="20"
-             required
-             value="{{ cur_num_cr }}"
-             placeholder="{{ '0 (यदि अकेले रहते हैं) या 1, 2...' if lang == 'hi' else 'Enter 0 if living alone, or 1, 2...' }}"
-             data-coresident-target="tenant-coresidents-box">
-      <div class="help-text">
-        {{ 'पहले साथ रहने वाले लोगों की संख्या लिखें, फिर नीचे खुलने वाले सभी सदस्यों की जानकारी व आईडी (JPG/PDF) अनिवार्य रूप से भरें।' if lang == 'hi' else 'First choose or enter how many people live with you, then fill compulsory details and IDs for each person below.' }}
-      </div>
-    </div>
-
-    <div id="tenant-coresidents-box">
-      {% for idx in range(cr_rows|length) %}
-      {% set cr = cr_rows[idx] %}
-      <div class="tenant-item">
-        <div style="font-weight:800;margin-bottom:8px;color:var(--text);">{{ ('साथ रहने वाला सदस्य #' if lang == 'hi' else 'Person Living #') ~ (idx + 1) }}</div>
-        <div class="grid-3">
-          <div class="form-group"><label for="cr_{{ idx }}_name">{{ t('person_name') }} *</label><input id="cr_{{ idx }}_name" name="member_full_name" type="text" required value="{{ cr.get('full_name', '') }}"></div>
-          <div class="form-group"><label for="cr_{{ idx }}_rel">{{ t('relation') }} *</label><input id="cr_{{ idx }}_rel" name="member_relation" type="text" required value="{{ cr.get('relation', '') }}"></div>
-          <div class="form-group"><label for="cr_{{ idx }}_age">{{ t('age') }} *</label><input id="cr_{{ idx }}_age" name="member_age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" required value="{{ cr.get('age', '') }}"></div>
-        </div>
-        <div class="grid-3">
+      <details class="details-card" {{ 'open' if cur_sec_type or cur_sec_num else '' }}>
+        <summary>{{ 'अतिरिक्त पहचान पत्र जोड़ें (वैकल्पिक)' if lang == 'hi' else 'Optional Secondary ID' }}</summary>
+        <div class="grid-3" style="margin-top:10px;">
           <div class="form-group">
-            <label for="cr_{{ idx }}_id_type">{{ t('id_type') }} *</label>
-            <select id="cr_{{ idx }}_id_type" name="member_id_type" required>
-              {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'passport', 'ration_card', 'birth_certificate', 'school_id', 'other'] %}
-              <option value="{{ code }}" {{ 'selected' if cr.get('id_type', 'aadhaar') == code else '' }}>{{ id_type_label(code) }}</option>
+            <label for="secondary_id_type">{{ t('secondary_id_type') }}</label>
+            <select id="secondary_id_type" name="secondary_id_type">
+              <option value="">-- {{ 'कोई नहीं' if lang == 'hi' else 'None' }} --</option>
+              {% for code in ['voter_id', 'pan', 'driving_license', 'ration_card', 'passport', 'other'] %}
+              <option value="{{ code }}" {{ 'selected' if cur_sec_type == code else '' }}>{{ id_type_label(code) }}</option>
               {% endfor %}
             </select>
           </div>
-          <div class="form-group"><label for="cr_{{ idx }}_id_num">{{ t('id_number') }} *</label><input id="cr_{{ idx }}_id_num" name="member_id_number" type="text" required value="{{ cr.get('id_number', '') }}"></div>
-          <div class="form-group"><label for="cr_{{ idx }}_id_file">{{ t('id_upload') }} *</label><input id="cr_{{ idx }}_id_file" name="member_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" required></div>
+          <div class="form-group">
+            <label for="secondary_id_number">{{ t('secondary_id_number') }}</label>
+            <input id="secondary_id_number" name="secondary_id_number" type="text" value="{{ cur_sec_num or '' }}">
+          </div>
+          <div class="form-group">
+            <label for="secondary_id_file">{{ t('secondary_id_upload') }}</label>
+            <input id="secondary_id_file" name="secondary_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
+          </div>
+        </div>
+      </details>
+      {% if not tenant %}
+      <div class="wizard-nav">
+        <button type="button" class="btn btn-outline" data-wizard-prev="1">{{ '← पीछे' if lang == 'hi' else '← Back' }}</button>
+        <button type="button" class="btn btn-primary" data-wizard-next="1">{{ 'आगे बढ़ें →' if lang == 'hi' else 'Next →' }}</button>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="wizard-step" {% if not tenant %}data-wizard-step="3"{% endif %}>
+      {% if tenant %}<hr class="divider">{% endif %}
+      <h2 class="section-h2">{{ ('3. ' if not tenant else '') ~ t('emergency_contact_title') }}</h2>
+      <div class="grid-3">
+        <div class="form-group">
+          <label for="emergency_contact_name">{{ t('emergency_contact_name') }} *</label>
+          <input id="emergency_contact_name" name="emergency_contact_name" type="text" required value="{{ fd.get('emergency_contact_name') if fd.get('emergency_contact_name') is not none else (tenant.emergency_contact_name or '' if tenant else '') }}">
+        </div>
+        <div class="form-group">
+          <label for="emergency_contact_relation">{{ t('emergency_contact_relation') }}</label>
+          <input id="emergency_contact_relation" name="emergency_contact_relation" type="text" value="{{ fd.get('emergency_contact_relation') if fd.get('emergency_contact_relation') is not none else (tenant.emergency_contact_relation or '' if tenant else '') }}">
+        </div>
+        <div class="form-group">
+          <label for="emergency_contact_phone">{{ t('emergency_contact_phone') }} *</label>
+          <input id="emergency_contact_phone" name="emergency_contact_phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ fd.get('emergency_contact_phone') if fd.get('emergency_contact_phone') is not none else (tenant.emergency_contact_phone or '' if tenant else '') }}">
         </div>
       </div>
-      {% endfor %}
+      {% if not tenant %}
+      <div class="wizard-nav">
+        <button type="button" class="btn btn-outline" data-wizard-prev="1">{{ '← पीछे' if lang == 'hi' else '← Back' }}</button>
+        <button type="button" class="btn btn-primary" data-wizard-next="1">{{ 'आगे बढ़ें →' if lang == 'hi' else 'Next →' }}</button>
+      </div>
+      {% endif %}
     </div>
 
-    <div class="form-group" style="margin-top:10px;">
-      <label for="onboarding_consent" style="display:flex;gap:10px;align-items:flex-start;font-weight:500;">
-        <input id="onboarding_consent" type="checkbox" name="consent_accepted" value="1" required {{ 'checked' if fd.get('consent_accepted') else '' }} style="width:20px;height:20px;margin-top:2px;flex-shrink:0;">
-        <span>
-          {{ t('privacy_consent_label') }}
-          (<a href="/privacy" target="_blank">{{ t('privacy_policy_link') }}</a>) *
-        </span>
-      </label>
-    </div>
-    {% endif %}
+    {% if not tenant %}
+    <div class="wizard-step" data-wizard-step="4">
+      <h2 class="section-h2">4. {{ t('people_living_with_you') }}</h2>
+      <div class="choice-pills" data-living-group="tenant_num_people">
+        <button type="button" class="choice-pill {{ 'active' if cur_num_cr|string == '0' else '' }}" data-living-choice="alone" aria-pressed="{{ 'true' if cur_num_cr|string == '0' else 'false' }}">
+          {{ t('live_alone_choice') }}
+        </button>
+        <button type="button" class="choice-pill {{ 'active' if (cur_num_cr|string) not in ['', '0'] else '' }}" data-living-choice="others" aria-pressed="{{ 'true' if (cur_num_cr|string) not in ['', '0'] else 'false' }}">
+          {{ t('live_with_others_choice') }}
+        </button>
+      </div>
 
+      <div class="form-group">
+        <label for="tenant_num_people">{{ t('num_people_tenant_pov') }}</label>
+        <input id="tenant_num_people"
+               name="num_co_residents"
+               type="number"
+               inputmode="numeric"
+               pattern="[0-9]*"
+               step="1"
+               min="0"
+               max="20"
+               required
+               value="{{ cur_num_cr }}"
+               placeholder="{{ '0 (यदि अकेले रहते हैं) या 1, 2...' if lang == 'hi' else 'Enter 0 if living alone, or 1, 2...' }}"
+               data-coresident-target="tenant-coresidents-box">
+        <div class="help-text">
+          {{ 'पहले साथ रहने वाले लोगों की संख्या लिखें, फिर नीचे खुलने वाले सभी सदस्यों की जानकारी व आईडी (JPG/PDF) अनिवार्य रूप से भरें।' if lang == 'hi' else 'First choose or enter how many people live with you, then fill compulsory details and IDs for each person below.' }}
+        </div>
+      </div>
+
+      <div id="tenant-coresidents-box">
+        {% for idx in range(cr_rows|length) %}
+        {% set cr = cr_rows[idx] %}
+        <div class="tenant-item">
+          <div style="font-weight:800;margin-bottom:8px;color:var(--text);">{{ ('साथ रहने वाला सदस्य #' if lang == 'hi' else 'Person Living #') ~ (idx + 1) }}</div>
+          <div class="grid-3">
+            <div class="form-group"><label for="cr_{{ idx }}_name">{{ t('person_name') }} *</label><input id="cr_{{ idx }}_name" name="member_full_name" type="text" required value="{{ cr.get('full_name', '') }}"></div>
+            <div class="form-group"><label for="cr_{{ idx }}_rel">{{ t('relation') }} *</label><input id="cr_{{ idx }}_rel" name="member_relation" type="text" required value="{{ cr.get('relation', '') }}"></div>
+            <div class="form-group"><label for="cr_{{ idx }}_age">{{ t('age') }} *</label><input id="cr_{{ idx }}_age" name="member_age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" required value="{{ cr.get('age', '') }}"></div>
+          </div>
+          <div class="grid-3">
+            <div class="form-group">
+              <label for="cr_{{ idx }}_id_type">{{ t('id_type') }} *</label>
+              <select id="cr_{{ idx }}_id_type" name="member_id_type" required>
+                {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'passport', 'ration_card', 'birth_certificate', 'school_id', 'other'] %}
+                <option value="{{ code }}" {{ 'selected' if cr.get('id_type', 'aadhaar') == code else '' }}>{{ id_type_label(code) }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="form-group"><label for="cr_{{ idx }}_id_num">{{ t('id_number') }} *</label><input id="cr_{{ idx }}_id_num" name="member_id_number" type="text" required value="{{ cr.get('id_number', '') }}"></div>
+            <div class="form-group"><label for="cr_{{ idx }}_id_file">{{ t('id_upload') }} *</label><input id="cr_{{ idx }}_id_file" name="member_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" required></div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="wizard-nav">
+        <button type="button" class="btn btn-outline" data-wizard-prev="1">{{ '← पीछे' if lang == 'hi' else '← Back' }}</button>
+        <button type="button" class="btn btn-primary" data-wizard-next="1">{{ 'समीक्षा देखें →' if lang == 'hi' else 'Review →' }}</button>
+      </div>
+    </div>
+
+    <div class="wizard-step" data-wizard-step="5">
+      <h2 class="section-h2">{{ '5. समीक्षा व सहमति' if lang == 'hi' else '5. Review & Consent' }}</h2>
+      <div class="details-card" style="margin-top:0;">
+        <div class="kv-list" id="onb-review-summary"></div>
+      </div>
+
+      <div class="form-group" style="margin-top:10px;">
+        <label for="onboarding_consent" style="display:flex;gap:10px;align-items:flex-start;font-weight:500;">
+          <input id="onboarding_consent" type="checkbox" name="consent_accepted" value="1" required {{ 'checked' if fd.get('consent_accepted') else '' }} style="width:20px;height:20px;margin-top:2px;flex-shrink:0;">
+          <span>
+            {{ t('privacy_consent_label') }}
+            (<a href="/privacy" target="_blank">{{ t('privacy_policy_link') }}</a>) *
+          </span>
+        </label>
+      </div>
+
+      <div class="wizard-nav">
+        <button type="button" class="btn btn-outline" data-wizard-prev="1">{{ '← पीछे' if lang == 'hi' else '← Back' }}</button>
+        <button type="submit" class="btn btn-primary" style="flex:1 1 auto;">{{ t('submit_for_approval') }}</button>
+      </div>
+    </div>
+    {% else %}
     <button type="submit" class="btn btn-primary btn-block">{{ t('submit_for_approval') }}</button>
+    {% endif %}
   </form>
 </section>
 

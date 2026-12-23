@@ -9,6 +9,7 @@ from i18n_app import id_type_label, payment_method_label, t
 from ui_helpers import (
     AMBER,
     BLUE,
+    CO_RESIDENT_ID_TYPES,
     GREEN,
     MUTED,
     NAVY,
@@ -19,10 +20,12 @@ from ui_helpers import (
     PickedDoc,
     card,
     clear_session,
+    date_picker_field,
     file_upload_box,
     int_field,
     make_appbar,
     mount_screen,
+    nav_badge_label,
     open_doc_url,
     pick_doc,
     scroll_col,
@@ -42,6 +45,7 @@ from validators import (
     can_edit_payment,
     current_billing_month,
     format_inr,
+    format_ist_timestamp,
     mask_id_number,
     normalize_phone,
     parse_whole_number,
@@ -213,16 +217,7 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             mid_t = ft.Dropdown(
                 label="ID Type *",
                 value="aadhaar",
-                options=[
-                    ft.DropdownOption(key="aadhaar", text="Aadhaar"),
-                    ft.DropdownOption(key="voter_id", text="Voter ID"),
-                    ft.DropdownOption(key="pan", text="PAN Card"),
-                    ft.DropdownOption(key="driving_license", text="Driving License"),
-                    ft.DropdownOption(key="passport", text="Passport"),
-                    ft.DropdownOption(key="ration_card", text="Ration Card"),
-                    ft.DropdownOption(key="school_id", text="School/College ID"),
-                    ft.DropdownOption(key="other", text="Other Govt ID"),
-                ],
+                options=[ft.DropdownOption(key=c, text=id_type_label(c, lang)) for c in CO_RESIDENT_ID_TYPES],
                 expand=True,
             )
             mid_n = text_field("ID Number *")
@@ -546,6 +541,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
         await render_tenant_screen(state, from_bg=True)
         _sync_tenant_bg(state)
 
+    unread_count = sum(1 for n in notifs if not n.get("is_read"))
     navbar = ft.NavigationBar(
         selected_index=state.tenant_tab,
         on_change=on_nav,
@@ -553,7 +549,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
             ft.NavigationBarDestination(icon=ft.Icons.HOME_OUTLINED, selected_icon=ft.Icons.HOME, label=t("nav_home", lang)),
             ft.NavigationBarDestination(icon=ft.Icons.PEOPLE_OUTLINE, selected_icon=ft.Icons.PEOPLE, label=t("nav_people", lang)),
             ft.NavigationBarDestination(icon=ft.Icons.PAYMENTS_OUTLINED, selected_icon=ft.Icons.PAYMENTS, label=t("nav_payments", lang)),
-            ft.NavigationBarDestination(icon=ft.Icons.NOTIFICATIONS_OUTLINE, selected_icon=ft.Icons.NOTIFICATIONS, label=t("nav_alerts", lang)),
+            ft.NavigationBarDestination(icon=ft.Icons.NOTIFICATIONS_OUTLINE, selected_icon=ft.Icons.NOTIFICATIONS, label=nav_badge_label(t("nav_alerts", lang), unread_count)),
         ],
     )
 
@@ -671,14 +667,9 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
         mr = text_field("Relation *")
         ma = int_field("Age (Whole number)", max_length=3)
         mt = ft.Dropdown(
-            label="ID Type *",
+            label="ID Type *" if lang == "en" else "पहचान पत्र प्रकार *",
             value="aadhaar",
-            options=[
-                ft.DropdownOption(key="aadhaar", text="Aadhaar"),
-                ft.DropdownOption(key="pan", text="PAN Card"),
-                ft.DropdownOption(key="voter_id", text="Voter ID"),
-                ft.DropdownOption(key="school_id", text="School/College ID"),
-            ],
+            options=[ft.DropdownOption(key=c, text=id_type_label(c, lang)) for c in CO_RESIDENT_ID_TYPES],
             expand=True,
         )
         mnum = text_field("ID Number *")
@@ -759,17 +750,83 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     "Removal request sent!",
                 )
 
+            def open_mem_edit_dlg(_e: ft.ControlEvent, mem: Dict[str, Any] = m) -> None:
+                em_n = text_field("Member Full Name *" if lang == "en" else "सदस्य का पूरा नाम *", value=str(mem.get("full_name") or ""))
+                em_r = text_field("Relation *" if lang == "en" else "रिश्ता *", value=str(mem.get("relation") or ""))
+                em_a = int_field("Age" if lang == "en" else "उम्र", value=str(mem["age"]) if mem.get("age") is not None else "", max_length=3)
+                em_t = ft.Dropdown(
+                    label="ID Type *" if lang == "en" else "पहचान पत्र प्रकार *",
+                    value=str(mem.get("id_type") or "aadhaar"),
+                    options=[ft.DropdownOption(key=c, text=id_type_label(c, lang)) for c in CO_RESIDENT_ID_TYPES],
+                    expand=True,
+                )
+                em_num = text_field("ID Number *" if lang == "en" else "पहचान पत्र नंबर *", value=str(mem.get("id_number") or ""))
+                em_doc = PickedDoc()
+                em_lbl = ft.Text(
+                    "Optional new JPG/PDF <= 2 MB (leave blank to keep existing)" if lang == "en" else "वैकल्पिक नई JPG/PDF <= 2 MB",
+                    size=11,
+                    color=MUTED,
+                )
+                em_box = file_upload_box(state, "Upload New ID (Optional)" if lang == "en" else "नया आईडी अपलोड (वैकल्पिक)", em_doc, em_lbl)
+
+                async def save_mem_edit(_ev: ft.ControlEvent) -> None:
+                    fn = (em_n.value or "").strip()
+                    rl = (em_r.value or "").strip()
+                    inum = (em_num.value or "").strip()
+                    if not fn or not rl or not inum:
+                        show_snack(state, "Fill member name, relation, and ID number." if lang == "en" else "नाम, रिश्ता और आईडी नंबर भरें।", is_error=True)
+                        return
+                    try:
+                        age_v = parse_whole_number(em_a.value, "Age", minimum=0, maximum=120) if (em_a.value or "").strip() else mem.get("age")
+                        doc_p = mem.get("id_doc_path")
+                        if em_doc.data:
+                            doc_p = await state.api.upload_file(f"{tid}/member_{uuid.uuid4().hex[:8]}.{em_doc.ext}", state.access_token, em_doc.data, em_doc.content_type)
+                        payload_edit = {
+                            "full_name": fn,
+                            "relation": rl,
+                            "age": age_v,
+                            "id_type": em_t.value or "aadhaar",
+                            "id_number": inum,
+                            "id_doc_path": doc_p,
+                        }
+                        await state.api.update(
+                            "household_members",
+                            state.access_token,
+                            {"id": f"eq.{mem['id']}"},
+                            {"status": "pending_edit", "pending_payload": payload_edit, "requested_by": state.user_id},
+                        )
+                        state.page.pop_dialog()
+                        show_snack(state, "Edit request sent to Owner!" if lang == "en" else "बदलाव अनुरोध मालिक को भेज दिया गया!")
+                        state.extra["tenant_cache"] = await _fetch_tenant_data(state)
+                        await render_tenant_screen(state, from_bg=True)
+                    except Exception as exc:
+                        state.page.pop_dialog()
+                        show_api_error(state, exc)
+
+                state.page.show_dialog(
+                    ft.AlertDialog(
+                        modal=True,
+                        title=ft.Text(t("request_edit", lang), weight=ft.FontWeight.BOLD, size=17),
+                        content=ft.Column([em_n, em_r, em_a, em_t, em_num, em_box], tight=True, scroll=ft.ScrollMode.AUTO, spacing=8),
+                        actions=[
+                            ft.OutlinedButton(content="Cancel" if lang == "en" else "रद्द करें", on_click=lambda _: state.page.pop_dialog()),
+                            ft.FilledButton(content=t("save_submit", lang), on_click=save_mem_edit),
+                        ],
+                    )
+                )
+
             btns: List[ft.Control] = []
             if m.get("id_doc_path"):
-                btns.append(ft.OutlinedButton(content="View ID", on_click=lambda _e, p=m["id_doc_path"]: state.page.run_task(open_doc_url, state, p)))
+                btns.append(ft.OutlinedButton(content=t("view_id", lang), on_click=lambda _e, p=m["id_doc_path"]: state.page.run_task(open_doc_url, state, p)))
             if m.get("status") == "approved":
-                btns.append(ft.OutlinedButton(content="Request Remove", on_click=req_remove))
+                btns.append(ft.OutlinedButton(content=t("request_edit", lang), on_click=open_mem_edit_dlg))
+                btns.append(ft.OutlinedButton(content=t("request_remove", lang), on_click=req_remove))
 
             controls.append(
                 card(
                     [
-                        wrap_row([ft.Text(m["full_name"], weight=ft.FontWeight.BOLD, size=15), status_badge(m.get("status", "pending"))]),
-                        ft.Text(f"{m.get('relation', '')} • {id_type_label(m.get('id_type', ''))}: {mask_id_number(m.get('id_number', ''))}", size=13, color=MUTED),
+                        wrap_row([ft.Text(m["full_name"], weight=ft.FontWeight.BOLD, size=15), status_badge(m.get("status", "pending"), lang)]),
+                        ft.Text(f"{m.get('relation', '')} • {id_type_label(m.get('id_type', ''), lang)}: {mask_id_number(m.get('id_number', ''))}", size=13, color=MUTED),
                         wrap_row(btns) if btns else ft.Container(height=0),
                     ]
                 )
@@ -778,7 +835,13 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
     elif state.tenant_tab == 2:
         sugg_amt = str(int(round(net_due))) if net_due > 0 else ""
         pm_month = text_field(t("billing_month", lang) + " *", value=month)
-        pm_date = text_field("Payment Date (YYYY-MM-DD) *", value=today_ist_iso())
+        pm_v_ref: Dict[str, Any] = {}
+        pm_date_row, pm_date = date_picker_field(
+            state,
+            "Payment Date (YYYY-MM-DD) *" if lang == "en" else "भुगतान की तारीख (YYYY-MM-DD) *",
+            value=today_ist_iso(),
+            on_pick=lambda: pm_v_ref["v"].refresh() if pm_v_ref.get("v") else state.page.update(),
+        )
         pm_amt = int_field(t("amount_paid", lang) + " *", value=sugg_amt)
         pm_mode = ft.Dropdown(
             label=t("payment_method", lang) + " *",
@@ -795,7 +858,6 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
         pm_txn = text_field(t("txn_id", lang) + " *")
         pm_doc = PickedDoc()
         pm_lbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF <= 2 MB", size=12, color=MUTED)
-        pm_v_ref: Dict[str, Any] = {}
         pm_box = file_upload_box(state, t("pick_ss", lang) + " *", pm_doc, pm_lbl, pm_v_ref)
         pm_note = text_field(t("note", lang))
         non_cash_box = ft.Column(
@@ -891,7 +953,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD, size=16, color=NAVY),
                     ft.Text(t("edit_18m_note", lang), size=12, color=BLUE),
                     pm_month,
-                    pm_date,
+                    pm_date_row,
                     pm_amt,
                     pm_mode,
                     cash_hint,
@@ -1016,7 +1078,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
 
     else:
         if not notifs:
-            controls.append(card([ft.Text("No alerts yet.", color=MUTED)]))
+            controls.append(card([ft.Text(t("no_alerts", lang), color=MUTED)]))
         for n in notifs:
             def mark_read(_e: ft.ControlEvent, nid: str = n["id"]) -> None:
                 def mutate(c: Dict[str, Any]) -> None:
@@ -1028,15 +1090,17 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     state,
                     mutate,
                     lambda: state.api.update("notifications", state.access_token, {"id": f"eq.{nid}"}, {"is_read": True}),
-                    "Marked read!",
+                    "Marked read!" if lang == "en" else "पढ़ा गया!",
                 )
 
+            ts_txt = format_ist_timestamp(n.get("created_at"), lang)
             controls.append(
                 card(
                     [
-                        wrap_row([ft.Text(n.get("title_hi") if lang == "hi" else n.get("title_en"), weight=ft.FontWeight.BOLD, size=14), status_badge("unread" if not n.get("is_read") else "read")]),
+                        wrap_row([ft.Text(n.get("title_hi") if lang == "hi" else n.get("title_en"), weight=ft.FontWeight.BOLD, size=14), status_badge("unread" if not n.get("is_read") else "read", lang)]),
                         ft.Text((n.get("message_hi") or n.get("body_hi") or "") if lang == "hi" else (n.get("message_en") or n.get("body_en") or ""), size=13),
-                        ft.OutlinedButton(content="Mark Read", on_click=mark_read) if not n.get("is_read") else ft.Container(height=0),
+                        ft.Text(ts_txt, size=11, color=MUTED) if ts_txt else ft.Container(height=0),
+                        ft.OutlinedButton(content=t("mark_read", lang), on_click=mark_read) if not n.get("is_read") else ft.Container(height=0),
                     ],
                     bgcolor="#FFFDF5" if not n.get("is_read") else "#FFFFFF",
                 )

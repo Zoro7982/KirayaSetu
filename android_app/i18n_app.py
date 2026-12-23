@@ -107,6 +107,13 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "en": "Wait for the timer, reset password by email, or ask Admin to unlock 24h locks.",
         "hi": "टाइमर पूरा होने दें, ईमेल से पासवर्ड रीसेट करें, या 24-घंटे लॉक हटवाने के लिए एडमिन से संपर्क करें।",
     },
+    "mark_read": {"en": "Mark Read", "hi": "पढ़ा गया चिह्नित करें"},
+    "no_alerts": {"en": "No alerts yet.", "hi": "अभी कोई सूचना नहीं है।"},
+    "request_edit": {"en": "Request Edit", "hi": "बदलाव अनुरोध"},
+    "request_remove": {"en": "Request Remove", "hi": "हटाने का अनुरोध"},
+    "view_id": {"en": "View ID", "hi": "आईडी देखें"},
+    "pick_date": {"en": "Pick date", "hi": "तारीख चुनें"},
+    "edit_tenant_profile": {"en": "Edit Profile", "hi": "प्रोफ़ाइल बदलें"},
 }
 
 
@@ -127,13 +134,19 @@ def payment_method_label(mode: str, lang: str = "en") -> str:
     return labels.get(mode, labels["other"]).get(lang, mode)
 
 
-def id_type_label(id_type: str) -> str:
-    return {
-        "aadhaar": "Aadhaar Card",
-        "pan": "PAN Card",
-        "voter_id": "Voter ID",
-        "driving_license": "Driving License",
-        "passport": "Passport",
-        "ration_card": "Ration Card",
-        "school_id": "School/College ID",
-    }.get(id_type or "", id_type or "ID")
+def id_type_label(id_type: str, lang: str = "en") -> str:
+    labels = {
+        "aadhaar": {"en": "Aadhaar Card", "hi": "आधार कार्ड"},
+        "voter_id": {"en": "Voter ID", "hi": "वोटर आईडी"},
+        "pan": {"en": "PAN Card", "hi": "पैन कार्ड"},
+        "driving_license": {"en": "Driving License", "hi": "ड्राइविंग लाइसेंस"},
+        "passport": {"en": "Passport", "hi": "पासपोर्ट"},
+        "ration_card": {"en": "Ration Card", "hi": "राशन कार्ड"},
+        "birth_certificate": {"en": "Birth Certificate", "hi": "जन्म प्रमाण पत्र"},
+        "school_id": {"en": "School / College ID", "hi": "स्कूल / कॉलेज आईडी"},
+        "other": {"en": "Other Govt ID", "hi": "अन्य सरकारी पहचान पत्र"},
+    }
+    entry = labels.get(id_type or "")
+    if not entry:
+        return id_type or "ID"
+    return entry.get(lang, entry["en"])

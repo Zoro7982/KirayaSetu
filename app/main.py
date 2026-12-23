@@ -206,8 +206,26 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 @app.exception_handler(Exception)
 async def safe_unhandled_exception_handler(request: Request, _exc: Exception) -> Response:
     lang = get_request_lang(request)
-    msg = "कुछ गलत हो गया। कृपया दोबारा कोशिश करें।" if lang == "hi" else "Something went wrong. Please try again."
-    return Response(content=msg, status_code=500, media_type="text/plain; charset=utf-8")
+    ref_id = uuid.uuid4().hex[:10].upper()
+    try:
+        return render(
+            request,
+            "error_500.html",
+            None,
+            lang,
+            {
+                "page_title": "त्रुटि" if lang == "hi" else "Error",
+                "ref_id": ref_id,
+            },
+            status_code=500,
+        )
+    except Exception:
+        msg = (
+            f"कुछ गलत हो गया। कृपया दोबारा कोशिश करें। (Ref: {ref_id})"
+            if lang == "hi"
+            else f"Something went wrong. Please try again. (Ref: {ref_id})"
+        )
+        return Response(content=msg, status_code=500, media_type="text/plain; charset=utf-8")
 
 
 @app.middleware("http")

@@ -210,3 +210,17 @@ def format_inr(amount: Any) -> str:
             parts.insert(0, rest)
         s = ",".join(parts) + "," + last3
     return ("-" if neg else "") + s
+
+
+def format_ist_timestamp(raw_iso: Any, lang: str = "en") -> str:
+    """Format an ISO timestamp into readable Asia/Kolkata date & time."""
+    if not raw_iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(raw_iso).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ist_dt = dt.astimezone(IST)
+        return ist_dt.strftime("%d %b %Y, %I:%M %p IST") if lang == "en" else ist_dt.strftime("%d/%m/%Y, %I:%M %p IST")
+    except Exception:
+        return str(raw_iso)[:16]

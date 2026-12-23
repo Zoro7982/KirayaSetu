@@ -2441,3 +2441,205 @@ def test_release_check_accessibility_and_u04_fixes(monkeypatch):
     chk.feed(res.text)
     assert chk.nested == [], f"Nested interactive controls in <summary>: {chk.nested}"
 
+
+def test_track_a_web_500_wizard_and_jpeg_precompression(monkeypatch):
+    """Track A Web: H05 branded bilingual 500 error page, C01 5-step onboarding wizard,
+    and C06 large-JPEG compression before > 2 MB rejection."""
+    import app.main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    # 1) H05: Branded bilingual 500 HTML response with Reference ID and no stack trace
+    async def boom_owners():
+        raise RuntimeError("secret-db-stack-trace-xyz")
+
+    monkeypatch.setattr(app_main, "_fetch_active_owners_for_registration", boom_owners)
+    c_err = TestClient(app, raise_server_exceptions=False)
+    r500_en = c_err.get("/login")
+    assert r500_en.status_code == 500
+    assert "text/html" in r500_en.headers.get("content-type", "")
+    assert "Something went wrong" in r500_en.text
+    assert "Reference ID:" in r500_en.text
+    assert "secret-db-stack-trace-xyz" not in r500_en.text
+
+    c_err.cookies.set("ks_lang", "hi")
+    r500_hi = c_err.get("/login")
+    assert r500_hi.status_code == 500
+    assert "कुछ गलत हो गया" in r500_hi.text
+    assert "संदर्भ आईडी:" in r500_hi.text
+
+    # 2) C06: Large JPEG compression helper runs inside validateFileInput before > 2 MB fail
+    js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert "compressJpegToLimit" in js
+    assert "MAX_RAW_JPG_BYTES" in js
+    assert "Compressing photo to fit under 2 MB" in js
+
+    # 3) C01: 5-step onboarding wizard renders steps 1..5, review summary, and JS handlers
+    onb_tpl = (BASE_DIR / "templates" / "tenant" / "onboarding.html").read_text(encoding="utf-8")
+    for s in ('data-onb-wizard="1"', 'data-wizard-step="1"', 'data-wizard-step="2"', 'data-wizard-step="3"', 'data-wizard-step="4"', 'data-wizard-step="5"', 'id="onb-review-summary"'):
+        assert s in onb_tpl
+    assert "populateReviewSummary" in js
+
+    async def fake_select(table, access_token=None, filters=None, single=False, **kwargs):
+        return None if single else []
+
+    async def fake_get_auth_user(access_token: str):
+        return {"id": "t-new", "email": "tenant@example.com", "email_confirmed_at": "2026-12-01T00:00:00Z", "user_metadata": {"phone": "9812345678", "owner_id": "own-1"}}
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "get_auth_user", fake_get_auth_user)
+    ten_cookie = encode_signed_cookie({
+        "access_token": "tok", "refresh_token": "r", "role": "tenant",
+        "user_id": "t-new", "email_verified": True, "expires_at": 9999999999,
+    })
+    c_ten = TestClient(app)
+    c_ten.cookies.set(SESSION_COOKIE, ten_cookie)
+    r_onb = c_ten.get("/tenant")
+    assert r_onb.status_code == 200
+    assert 'data-onb-wizard="1"' in r_onb.text
+    assert 'id="onb-review-summary"' in r_onb.text
+
+
+def test_track_a_android_parity_flows(monkeypatch):
+    """Track A Android: D09 co-resident edit & 9 ID types, D13 IST timestamps,
+    D14 unread/pending nav badges, E07 native date picker, F07 owner edit tenant."""
+    import asyncio
+    import importlib
+    import sys
+    from types import ModuleType
+
+    class _AttrNS:
+        def __getattr__(self, name: str):
+            return name
+
+    class _Ctrl:
+        def __init__(self, *args, **kwargs):
+            self.controls = list(kwargs.get("controls", args[0] if args and isinstance(args[0], list) else []))
+            self.content = kwargs.get("content", args[0] if args and not isinstance(args[0], list) else None)
+            self.destinations = list(kwargs.get("destinations", []))
+            self.visible = kwargs.get("visible", True)
+            self.data = kwargs.get("data", None)
+            self.value = kwargs.get("value", "")
+            self.label = kwargs.get("label", "")
+            self.icon = kwargs.get("icon", None)
+            self.tooltip = kwargs.get("tooltip", "")
+            self.bgcolor = kwargs.get("bgcolor", None)
+            self.border = kwargs.get("border", None)
+            self.disabled = kwargs.get("disabled", False)
+            self.on_click = kwargs.get("on_click", None)
+            self.on_change = kwargs.get("on_change", None)
+            self.on_select = kwargs.get("on_select", None)
+
+    class _FakeFlet(ModuleType):
+        FontWeight = _AttrNS()
+        Icons = _AttrNS()
+        KeyboardType = _AttrNS()
+        MainAxisAlignment = _AttrNS()
+        ScrollMode = _AttrNS()
+        FilePickerFileType = _AttrNS()
+
+        class Border:
+            @staticmethod
+            def all(*args, **kwargs):
+                return ("Border", args, kwargs)
+
+        def __getattr__(self, name: str):
+            return _Ctrl
+
+    fake_ft = _FakeFlet("flet")
+    monkeypatch.syspath_prepend(str(BASE_DIR / "android_app"))
+    monkeypatch.setitem(sys.modules, "flet", fake_ft)
+    for mod_name in ("i18n_app", "validators", "supabase_api", "ui_helpers", "tenant_views", "owner_views"):
+        sys.modules.pop(mod_name, None)
+
+    i18n_app = importlib.import_module("i18n_app")
+    validators = importlib.import_module("validators")
+    ui_helpers = importlib.import_module("ui_helpers")
+    tenant_views = importlib.import_module("tenant_views")
+    owner_views = importlib.import_module("owner_views")
+
+    # I07 / D09: All 9 ID types translated in EN & HI; IST timestamp formatted cleanly
+    assert len(ui_helpers.CO_RESIDENT_ID_TYPES) == 9
+    assert i18n_app.id_type_label("birth_certificate", "hi") == "जन्म प्रमाण पत्र"
+    assert "IST" in validators.format_ist_timestamp("2026-12-23T14:00:00+00:00", "en")
+    assert ui_helpers.nav_badge_label("Alerts", 105) == "Alerts (99+)"
+
+    class _FakePage:
+        def __init__(self):
+            self.controls = []
+            self.appbar = None
+            self.navigation_bar = None
+            self.dialogs = []
+
+        def update(self):
+            pass
+
+        def run_task(self, fn, *args, **kwargs):
+            return None
+
+        def show_dialog(self, dlg):
+            self.dialogs.append(dlg)
+
+    class _FakeApi:
+        async def select(self, table: str, token: str, params: dict, single: bool = False):
+            if table == "owners":
+                return {"id": "own-1", "owner_code": "OWN-1", "full_name": "Patel", "phone": "9800000001", "property_name": "Niwas", "approval_status": "approved", "was_approved": True, "is_active": True}
+            if table == "tenants":
+                if single:
+                    return {"id": "t-1", "owner_id": "own-1", "auth_user_id": "tu-1", "full_name": "Ravi", "room_number": "101", "phone": "9700000001", "tenant_code": "TEN-1", "monthly_rent": 5000, "approval_status": "approved", "lifecycle_status": "active", "hometown": "Patna", "last_location": "Gaya", "primary_id_type": "aadhaar", "primary_id_number": "123456789012", "emergency_contact_name": "Kin", "emergency_contact_phone": "9800000009"}
+                return [{"id": "t-1", "owner_id": "own-1", "full_name": "Ravi", "room_number": "101", "phone": "9700000001", "tenant_code": "TEN-1", "monthly_rent": 5000, "approval_status": "approved", "lifecycle_status": "active"}]
+            if table == "household_members":
+                return [{"id": "m-1", "tenant_id": "t-1", "full_name": "Amit", "relation": "Brother", "age": 24, "id_type": "pan", "id_number": "ABCDE1234F", "status": "approved", "is_active": True}]
+            if table == "notifications":
+                return [
+                    {"id": "n-1", "title_en": "Rent Set", "message_en": "Rent is 5000", "is_read": False, "created_at": "2026-12-23T10:00:00+00:00"},
+                    {"id": "n-2", "title_en": "Approved", "message_en": "Welcome", "is_read": False, "created_at": "2026-12-23T11:00:00+00:00"},
+                ]
+            if table == "payments":
+                return [{"id": "p-1", "tenant_id": "t-1", "owner_id": "own-1", "billing_month": "2026-12", "amount_paid": 2000, "payment_method": "cash", "approval_status": "pending", "payment_date": "2026-12-10"}]
+            return []
+
+        async def rpc(self, fn: str, token: str, params: dict):
+            if fn == "get_tenant_ledger":
+                return {"current_month_rent": 5000, "effective_rent_today": 5000, "current_month_approved_paid": 0, "net_balance_due": 5000, "month_status": "unpaid", "arrears_prior": 0, "advance_balance": 0}
+            if fn == "get_payments_page":
+                return {"total_count": 1, "payments": [{"id": "p-1", "tenant_id": "t-1", "tenant_name": "Ravi", "billing_month": "2026-12", "amount_paid": 2000, "payment_method": "cash", "approval_status": "pending", "payment_date": "2026-12-10"}]}
+            if fn == "get_owner_monthly_summary":
+                return {"totals": {"active_tenants": 1, "total_approved_collected_month": 0, "total_expected_month": 5000, "total_outstanding": 5000}, "tenants": [], "as_of_ist": "2026-12-23"}
+            return {}
+
+    def _walk(ctrl):
+        if ctrl is None or isinstance(ctrl, str):
+            return
+        yield ctrl
+        for ch in getattr(ctrl, "controls", None) or []:
+            yield from _walk(ch)
+        yield from _walk(getattr(ctrl, "content", None))
+
+    async def _run():
+        page = _FakePage()
+        t_state = ui_helpers.AppState(page=page, api=_FakeApi(), file_picker=_Ctrl(), url_launcher=_Ctrl(), prefs=_Ctrl(), role="tenant", user_id="tu-1", access_token="tok", lang="en")
+        # Tab 1: co-residents has Request Edit button
+        t_state.tenant_tab = 1
+        await tenant_views.render_tenant_screen(t_state)
+        assert page.navigation_bar.destinations[3].label == "Alerts (2)"
+        assert any(getattr(c, "content", None) == "Request Edit" for c in _walk(page.controls[0]))
+        # Tab 2: payment date picker icon exists
+        t_state.tenant_tab = 2
+        await tenant_views.render_tenant_screen(t_state, from_bg=True)
+        assert any(getattr(c, "icon", None) == "CALENDAR_MONTH" for c in _walk(page.controls[0]))
+        # Tab 3: alerts show IST timestamp & bilingual Mark Read
+        t_state.tenant_tab = 3
+        await tenant_views.render_tenant_screen(t_state, from_bg=True)
+        assert any("IST" in str(getattr(c, "content", "")) for c in _walk(page.controls[0]))
+
+        # Owner: nav badge for pending approvals + Edit Profile button on detail screen (hidden when read-only)
+        o_state = ui_helpers.AppState(page=_FakePage(), api=_FakeApi(), file_picker=_Ctrl(), url_launcher=_Ctrl(), prefs=_Ctrl(), role="owner", user_id="own-1", access_token="tok", lang="en")
+        await owner_views.render_owner_screen(o_state)
+        assert o_state.page.navigation_bar.destinations[1].label == "Approvals (1)"
+        await owner_views._render_tenant_detail(o_state, {"id": "own-1", "approval_status": "approved", "was_approved": True, "is_active": True}, "t-1")
+        edit_btns = [c for c in _walk(o_state.page.controls[0]) if getattr(c, "content", None) == "Edit Profile"]
+        assert edit_btns and edit_btns[0].data == "write" and edit_btns[0].visible is True
+        assert any(getattr(c, "icon", None) == "CALENDAR_MONTH" for c in _walk(o_state.page.controls[0]))
+
+    asyncio.run(_run())
+

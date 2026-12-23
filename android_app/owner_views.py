@@ -10,6 +10,7 @@ from i18n_app import id_type_label, payment_method_label, t
 from ui_helpers import (
     AMBER,
     BLUE,
+    CO_RESIDENT_ID_TYPES,
     GREEN,
     MUTED,
     NAVY,
@@ -20,10 +21,12 @@ from ui_helpers import (
     PickedDoc,
     badge,
     card,
+    date_picker_field,
     file_upload_box,
     int_field,
     make_appbar,
     mount_screen as _mount_screen,
+    nav_badge_label,
     open_doc_url,
     pick_doc,
     scroll_col,
@@ -298,16 +301,7 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             mid_t = ft.Dropdown(
                 label="ID Type *",
                 value="aadhaar",
-                options=[
-                    ft.DropdownOption(key="aadhaar", text="Aadhaar"),
-                    ft.DropdownOption(key="voter_id", text="Voter ID"),
-                    ft.DropdownOption(key="pan", text="PAN Card"),
-                    ft.DropdownOption(key="driving_license", text="Driving License"),
-                    ft.DropdownOption(key="passport", text="Passport"),
-                    ft.DropdownOption(key="ration_card", text="Ration Card"),
-                    ft.DropdownOption(key="school_id", text="School/College ID"),
-                    ft.DropdownOption(key="other", text="Other Govt ID"),
-                ],
+                options=[ft.DropdownOption(key=c, text=id_type_label(c, lang)) for c in CO_RESIDENT_ID_TYPES],
                 expand=True,
             )
             mid_n = text_field("ID Number *")
@@ -500,6 +494,92 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
     mount_screen(state, make_appbar(state, t("add_tenant", lang), back_cb=go_back), body)
 
 
+async def _render_edit_tenant(state: AppState, owner: Dict[str, Any], tenant: Dict[str, Any]) -> None:
+    """Owner edits an active tenant's profile fields (F07)."""
+    lang = state.lang
+    tid = tenant["id"]
+    name_f = text_field("Tenant Full Name *" if lang == "en" else "किरायेदार का पूरा नाम *", value=str(tenant.get("full_name") or ""))
+    room_f = text_field(t("room_number", lang), value=str(tenant.get("room_number") or ""))
+    phone_f = int_field("Tenant Mobile (Optional, 10 digits)" if lang == "en" else "मोबाइल (वैकल्पिक, 10 अंक)", value=str(tenant.get("phone") or ""), max_length=10)
+    home_f = text_field(t("hometown", lang) + " *", value=str(tenant.get("hometown") or ""))
+    last_f = text_field(t("last_location", lang) + " *", value=str(tenant.get("last_location") or ""))
+    primary_id_dd = ft.Dropdown(
+        label=t("primary_id_type", lang),
+        value=str(tenant.get("primary_id_type") or "aadhaar"),
+        options=[ft.DropdownOption(key=c, text=id_type_label(c, lang)) for c in APPROVED_PRIMARY_ID_TYPES],
+        expand=True,
+    )
+    primary_id_f = text_field(t("primary_id_number", lang), value=str(tenant.get("primary_id_number") or tenant.get("aadhaar_number") or ""))
+    em_name_f = text_field(t("em_name", lang) + " *", value=str(tenant.get("emergency_contact_name") or ""))
+    em_rel_f = text_field(t("em_rel", lang), value=str(tenant.get("emergency_contact_relation") or ""))
+    em_phone_f = int_field(t("em_phone", lang) + " *", value=str(tenant.get("emergency_contact_phone") or ""), max_length=10)
+
+    save_btn = ft.FilledButton(data="write", content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
+    body = scroll_col([])
+
+    def _valid_pid() -> bool:
+        try:
+            validate_primary_id(primary_id_dd.value or "aadhaar", primary_id_f.value or "")
+            return True
+        except Exception:
+            return False
+
+    val = FormValidator(
+        state,
+        body,
+        save_btn,
+        GREEN,
+        lambda: [
+            FieldRule("et_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter tenant full name.", "किरायेदार का पूरा नाम भरें।"),
+            FieldRule("et_phone", phone_f, lambda: not (phone_f.value or "").strip() or len(normalize_phone(phone_f.value)) == 10, "Mobile must be 10 digits or empty.", "मोबाइल 10 अंकों का हो या खाली छोड़ें।"),
+            FieldRule("et_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter hometown.", "मूल निवास भरें।"),
+            FieldRule("et_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter previous address.", "पिछला पता भरें।"),
+            FieldRule("et_pid", primary_id_f, _valid_pid, "Valid ID number required (12 digits for Aadhaar).", "सही पहचान पत्र नंबर लिखें।"),
+            FieldRule("et_emn", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन नाम लिखें।"),
+            FieldRule("et_emp", em_phone_f, lambda: len(normalize_phone(em_phone_f.value)) == 10, "Emergency phone must be 10 digits.", "आपातकालीन मोबाइल 10 अंकों का हो।"),
+        ],
+    )
+    val.bind(name_f, phone_f, home_f, last_f, primary_id_dd, primary_id_f, em_name_f, em_phone_f)
+    val.refresh(update_page=False)
+
+    async def save_changes(_e: ft.ControlEvent) -> None:
+        if not await val.validate_and_scroll():
+            return
+        try:
+            pid_type, pid_num, aadhaar_num = validate_primary_id(primary_id_dd.value or "aadhaar", primary_id_f.value or "")
+            ph = normalize_phone(phone_f.value) or None
+            upd = {
+                "full_name": (name_f.value or "").strip(),
+                "room_number": (room_f.value or "").strip(),
+                "phone": ph,
+                "hometown": (home_f.value or "").strip(),
+                "last_location": (last_f.value or "").strip(),
+                "primary_id_type": pid_type,
+                "primary_id_number": pid_num,
+                "aadhaar_number": aadhaar_num,
+                "emergency_contact_name": (em_name_f.value or "").strip(),
+                "emergency_contact_relation": (em_rel_f.value or "").strip(),
+                "emergency_contact_phone": normalize_phone(em_phone_f.value),
+            }
+            await state.api.update("tenants", state.access_token, {"id": f"eq.{tid}"}, upd)
+            show_snack(state, "Tenant profile updated!" if lang == "en" else "किरायेदार विवरण अपडेट हो गया!")
+            state.extra["owner_subview"] = ("tenant_detail", tid)
+            await render_owner_screen(state)
+        except Exception as exc:
+            show_api_error(state, exc)
+
+    save_btn.on_click = save_changes
+
+    async def go_back() -> None:
+        state.extra["owner_subview"] = ("tenant_detail", tid)
+        await render_owner_screen(state, from_bg=True)
+
+    body.controls = [
+        card([name_f, room_f, phone_f, home_f, last_f, primary_id_dd, primary_id_f, em_name_f, em_rel_f, em_phone_f, save_btn])
+    ]
+    mount_screen(state, make_appbar(state, f"{t('edit_tenant_profile', lang)} — {tenant.get('full_name', '')}", back_cb=go_back), body)
+
+
 async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_id: str) -> None:
     lang = state.lang
     tenant = await state.api.select("tenants", state.access_token, {"id": f"eq.{tenant_id}"}, single=True)
@@ -549,6 +629,15 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         doc_btns.append(ft.OutlinedButton(content="Secondary ID", on_click=lambda _: state.page.run_task(open_doc_url, state, tenant["secondary_id_doc_path"])))
     if tenant.get("phone"):
         doc_btns.append(ft.OutlinedButton(content=f"Call {tenant['phone']}", icon=ft.Icons.CALL, on_click=lambda _: state.page.run_task(state.url_launcher.launch_url, f"tel:{tenant['phone']}")))
+    if not is_vacated:
+        doc_btns.append(
+            ft.OutlinedButton(
+                data="write",
+                content=t("edit_tenant_profile", lang),
+                icon=ft.Icons.EDIT,
+                on_click=lambda _e: state.extra.update({"owner_subview": ("edit_tenant", tenant)}) or state.page.run_task(render_owner_screen, state, True),
+            )
+        )
 
     rent_str = f"₹{format_inr(eff_rent)}" if eff_rent > 0 else t("rent_not_set", lang)
     ledger_line = f"{month_curr}: Approved ₹{format_inr(ledger_d.get('current_month_approved_paid', 0))}"
@@ -574,9 +663,16 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
     )
 
     if not is_vacated:
-        # Rent update with effective_from + rent_history (E02, E18)
+        # Rent update with effective_from + rent_history (E02, E07, E18)
         rent_f = int_field(t("monthly_rent", lang) + " *", value=str(int(eff_rent)))
-        r_eff = text_field(t("effective_from", lang), value=today_ist_iso(), hint="YYYY-MM-DD")
+        rent_v_ref: Dict[str, Any] = {}
+        r_eff_row, r_eff = date_picker_field(
+            state,
+            t("effective_from", lang),
+            value=today_ist_iso(),
+            hint="YYYY-MM-DD",
+            on_pick=lambda: rent_v_ref["v"].refresh() if rent_v_ref.get("v") else state.page.update(),
+        )
         r_reason = text_field("Rent Reason (Optional)")
         rent_btn = ft.FilledButton(data="write", content="Update Rent", bgcolor=BLUE, color="#FFFFFF")
         rent_v = FormValidator(
@@ -589,6 +685,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                 FieldRule("td_reff", r_eff, lambda: len((r_eff.value or "").strip()) == 10, "Enter effective date (YYYY-MM-DD).", "लागू तिथि (YYYY-MM-DD) दर्ज करें।"),
             ],
         )
+        rent_v_ref["v"] = rent_v
         rent_v.bind(rent_f, r_eff)
         rent_v.refresh(update_page=False)
 
@@ -613,7 +710,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                 show_api_error(state, exc)
 
         rent_btn.on_click = update_rent
-        rh_items: List[ft.Control] = [ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_eff, r_reason, rent_btn]
+        rh_items: List[ft.Control] = [ft.Text("Fix / Update Monthly Rent", weight=ft.FontWeight.BOLD), rent_f, r_eff_row, r_reason, rent_btn]
         if ledger_d.get("scheduled_rent_change"):
             sc = ledger_d["scheduled_rent_change"]
             rh_items.append(ft.Text(f"Scheduled from {sc['effective_from']}: ₹{format_inr(sc['new_rent'])}", size=12, color=AMBER, weight=ft.FontWeight.BOLD))
@@ -660,7 +757,13 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         # Log payment (suggested balance E04, unselected method E05, confirmation E06, date E07, screenshot/note E09)
         sugg_amt = str(int(round(net_due))) if net_due > 0 else ""
         pm_m = text_field(t("billing_month", lang) + " *", value=month_curr)
-        pm_d = text_field("Payment Date (YYYY-MM-DD) *", value=today_ist_iso())
+        pm_v_ref: Dict[str, Any] = {}
+        pm_d_row, pm_d = date_picker_field(
+            state,
+            "Payment Date (YYYY-MM-DD) *",
+            value=today_ist_iso(),
+            on_pick=lambda: pm_v_ref["v"].refresh() if pm_v_ref.get("v") else state.page.update(),
+        )
         pm_a = int_field(t("amount_paid", lang) + " *", value=sugg_amt)
         pm_mode = ft.Dropdown(
             label=t("payment_method", lang) + " *",
@@ -677,7 +780,6 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         pm_txn = text_field(t("txn_id", lang) + " *")
         pm_doc = PickedDoc()
         pm_lbl = ft.Text("Optional JPG/PDF <= 2 MB" if lang == "en" else "वैकल्पिक JPG/PDF <= 2 MB", size=12, color=MUTED)
-        pm_v_ref: Dict[str, Any] = {}
         pm_ss_box = file_upload_box(state, t("pick_ss", lang), pm_doc, pm_lbl, pm_v_ref)
         pm_note = text_field(t("note", lang))
         pm_txn_box = ft.Column([pm_txn, pm_ss_box], visible=False, spacing=8)
@@ -738,7 +840,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             show_confirm(state, "Confirm Payment Details", summary_txt, "Record Payment", do_insert_pay, danger=False)
 
         pay_btn.on_click = add_pay
-        controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_d, pm_a, pm_mode, pm_txn_box, pm_note, pay_btn]))
+        controls.append(card([ft.Text(t("log_payment", lang), weight=ft.FontWeight.BOLD), pm_m, pm_d_row, pm_a, pm_mode, pm_txn_box, pm_note, pay_btn]))
 
         # Vacate notice & Confirm Vacated (only after profile approval)
         if tenant.get("approval_status") == "approved":
@@ -941,6 +1043,9 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
     if sub == "add_tenant" and not read_only:
         await _render_add_tenant(state, owner)
         return
+    if isinstance(sub, tuple) and sub[0] == "edit_tenant" and not read_only:
+        await _render_edit_tenant(state, owner, sub[1])
+        return
     if isinstance(sub, tuple) and sub[0] == "tenant_detail":
         await _render_tenant_detail(state, owner, sub[1])
         return
@@ -968,12 +1073,18 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         await render_owner_screen(state, from_bg=True)
         _sync_owner_bg(state)
 
+    active_tids = {x["id"] for x in active_tenants}
+    pend_approvals_count = (
+        sum(1 for x in active_tenants if x.get("approval_status") == "pending")
+        + sum(1 for m in members if m.get("status") in ("pending_add", "pending_edit", "pending_remove") and m["tenant_id"] in active_tids)
+        + sum(1 for p in payments if p.get("approval_status") == "pending")
+    )
     navbar = ft.NavigationBar(
         selected_index=state.owner_tab,
         on_change=on_nav,
         destinations=[
             ft.NavigationBarDestination(icon=ft.Icons.APARTMENT_OUTLINED, selected_icon=ft.Icons.APARTMENT, label=t("nav_tenants", lang)),
-            ft.NavigationBarDestination(icon=ft.Icons.FACT_CHECK_OUTLINED, selected_icon=ft.Icons.FACT_CHECK, label=t("nav_approvals", lang)),
+            ft.NavigationBarDestination(icon=ft.Icons.FACT_CHECK_OUTLINED, selected_icon=ft.Icons.FACT_CHECK, label=nav_badge_label(t("nav_approvals", lang), pend_approvals_count)),
             ft.NavigationBarDestination(icon=ft.Icons.PAYMENTS_OUTLINED, selected_icon=ft.Icons.PAYMENTS, label=t("nav_payments", lang)),
             ft.NavigationBarDestination(icon=ft.Icons.HISTORY_OUTLINED, selected_icon=ft.Icons.HISTORY, label=t("nav_old_tenants", lang)),
         ],

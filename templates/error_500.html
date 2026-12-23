@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card" style="max-width:560px;margin:16px auto;border-color:#f4b8b5;background:#fff8f8;" aria-labelledby="err500-h1">
+  <span class="badge badge-rejected">{{ 'सर्वर त्रुटि (500)' if lang == 'hi' else 'Server Error (500)' }}</span>
+  <h1 id="err500-h1" class="page-h1" style="margin-top:8px;">
+    {{ 'कुछ गलत हो गया' if lang == 'hi' else 'Something went wrong' }}
+  </h1>
+  <p class="page-subtitle" style="margin-top:6px;">
+    {{ 'क्षमा करें, आपका अनुरोध अभी पूरा नहीं हो सका। आपकी जानकारी सुरक्षित है—कृपया दोबारा कोशिश करें या होम पेज पर लौटें।' if lang == 'hi' else 'Sorry, we could not finish your request right now. Please try again or return to Home.' }}
+  </p>
+  {% if ref_id %}
+  <div class="muted" style="font-size:13px;margin:10px 0;">
+    {{ 'संदर्भ आईडी:' if lang == 'hi' else 'Reference ID:' }} <code>{{ ref_id }}</code>
+  </div>
+  {% endif %}
+  <div class="inline-actions" style="margin-top:14px;">
+    <a href="/" class="btn btn-primary btn-sm">{{ 'होम पेज पर जाएँ' if lang == 'hi' else 'Go to Home' }}</a>
+    <button type="button" class="btn btn-outline btn-sm" onclick="window.location.reload();">
+      {{ 'दोबारा कोशिश करें' if lang == 'hi' else 'Try Again' }}
+    </button>
+  </div>
+</section>
+{% endblock %}

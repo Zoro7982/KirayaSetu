@@ -328,6 +328,15 @@
     return okExt && okType;
   }
 
+  function isJpgFile(file) {
+    if (!file) return false;
+    var name = (file.name || "").toLowerCase();
+    var type = (file.type || "").toLowerCase();
+    return name.endsWith(".jpg") || name.endsWith(".jpeg") || type === "image/jpeg" || type === "image/jpg";
+  }
+
+  var MAX_RAW_JPG_BYTES = 15 * 1024 * 1024;
+
   function setFileMessage(inp, text, isError) {
     var grp = inp.closest(".form-group") || inp.parentNode;
     if (!grp) return;
@@ -350,6 +359,7 @@
 
   function validateFileInput(inp) {
     if (!inp.files || !inp.files[0]) {
+      inp.dataset.fileBusy = "";
       setFileMessage(inp, "", false);
       if (inp.form) updateFormSubmitState(inp.form);
       return true;
@@ -357,6 +367,7 @@
     var f = inp.files[0];
     var lang = getLang();
     if (!isAllowedFile(f)) {
+      inp.dataset.fileBusy = "";
       inp.value = "";
       setFileMessage(
         inp,
@@ -368,7 +379,45 @@
       return false;
     }
     if (f.size > MAX_BYTES) {
+      if (isJpgFile(f) && f.size <= MAX_RAW_JPG_BYTES && typeof DataTransfer !== "undefined") {
+        inp.dataset.fileBusy = "1";
+        setFileMessage(
+          inp,
+          lang === "hi" ? "फ़ोटो का आकार 2 MB से कम किया जा रहा है..." : "Compressing photo to fit under 2 MB...",
+          false
+        );
+        setFieldMissingState(inp, false);
+        if (inp.form) updateFormSubmitState(inp.form);
+        compressJpegToLimit(f, MAX_BYTES).then(function (compressed) {
+          inp.dataset.fileBusy = "";
+          if (compressed && compressed.size <= MAX_BYTES) {
+            try {
+              var dt = new DataTransfer();
+              dt.items.add(compressed);
+              inp.files = dt.files;
+              var kb = Math.max(1, Math.round(compressed.size / 1024));
+              setFileMessage(inp, "✓ " + compressed.name + " (" + kb + " KB)", false);
+              setFieldMissingState(inp, false);
+              if (inp.form) updateFormSubmitState(inp.form);
+              return;
+            } catch (_e) {}
+          }
+          var mb = (f.size / (1024 * 1024)).toFixed(2);
+          inp.value = "";
+          setFileMessage(
+            inp,
+            lang === "hi"
+              ? "फ़ाइल का आकार 2 MB से अधिक है (" + mb + " MB)। कृपया 2 MB से छोटी फ़ाइल चुनें।"
+              : "File size exceeds 2 MB limit (" + mb + " MB). Please choose a smaller file.",
+            true
+          );
+          setFieldMissingState(inp, true, "");
+          if (inp.form) updateFormSubmitState(inp.form);
+        });
+        return true;
+      }
       var mb = (f.size / (1024 * 1024)).toFixed(2);
+      inp.dataset.fileBusy = "";
       inp.value = "";
       setFileMessage(
         inp,
@@ -381,6 +430,7 @@
       if (inp.form) updateFormSubmitState(inp.form);
       return false;
     }
+    inp.dataset.fileBusy = "";
     var kb = Math.max(1, Math.round(f.size / 1024));
     setFileMessage(inp, "✓ " + f.name + " (" + kb + " KB)", false);
     setFieldMissingState(inp, false);
@@ -399,7 +449,7 @@
 
   function isControlVisible(el) {
     if (!el || el.disabled || el.type === "hidden") return false;
-    if (el.closest('[style*="display: none"], [style*="display:none"], [hidden]')) return false;
+    if (el.closest('[style*="display: none"], [style*="display:none"], [hidden], .wizard-step-hidden')) return false;
     if (el.closest("details") && !el.closest("details").open) return false;
     return true;
   }
@@ -407,8 +457,8 @@
   function isFieldComplete(el) {
     if (!el || el.disabled) return true;
     if (el.type === "file") {
+      if (el.dataset.fileBusy === "1" || el.dataset.fileError === "1") return false;
       if (!el.required) return true;
-      if (el.dataset.fileError === "1") return false;
       return !!(el.files && el.files.length > 0 && isAllowedFile(el.files[0]) && el.files[0].size <= MAX_BYTES);
     }
     var val = (el.value || "").trim();
@@ -553,9 +603,9 @@
     });
   });
 
-  function compressJpegFile(file) {
+  function compressJpegPass(file, maxDim, quality) {
     return new Promise(function (resolve) {
-      if (!file || (file.type || "").toLowerCase() !== "image/jpeg" || file.size < 300 * 1024) {
+      if (!file || !isJpgFile(file)) {
         resolve(file);
         return;
       }
@@ -563,7 +613,6 @@
       reader.onload = function (ev) {
         var img = new Image();
         img.onload = function () {
-          var maxDim = 1280;
           var w = img.width;
           var h = img.height;
           if (w > maxDim || h > maxDim) {
@@ -578,7 +627,7 @@
             if (!blob || blob.size >= file.size) { resolve(file); return; }
             var base = (file.name || "doc").replace(/\.[^.]+$/, "");
             resolve(new File([blob], base + ".jpg", { type: "image/jpeg" }));
-          }, "image/jpeg", 0.78);
+          }, "image/jpeg", quality);
         };
         img.onerror = function () { resolve(file); };
         img.src = ev.target.result;
@@ -586,6 +635,25 @@
       reader.onerror = function () { resolve(file); };
       reader.readAsDataURL(file);
     });
+  }
+
+  async function compressJpegToLimit(file, maxBytes) {
+    if (!file || !isJpgFile(file)) return file;
+    var attempts = [[1280, 0.78], [1024, 0.68], [900, 0.54]];
+    var best = file;
+    for (var i = 0; i < attempts.length; i++) {
+      var candidate = await compressJpegPass(file, attempts[i][0], attempts[i][1]);
+      if (candidate && candidate.size < best.size) best = candidate;
+      if (best.size <= maxBytes) break;
+    }
+    return best;
+  }
+
+  function compressJpegFile(file) {
+    if (!file || !isJpgFile(file) || file.size < 300 * 1024) {
+      return Promise.resolve(file);
+    }
+    return compressJpegPass(file, 1280, 0.78);
   }
 
   document.querySelectorAll("form[data-compress-uploads]").forEach(function (form) {
@@ -852,5 +920,144 @@
         numInput.focus();
       }
     });
+  });
+
+  // 16. Track A (C01): 5-Step Tenant Onboarding Wizard with Per-Step Validation & Review Summary
+  document.querySelectorAll("form[data-onb-wizard]").forEach(function (form) {
+    var steps = Array.from(form.querySelectorAll("[data-wizard-step]"));
+    var stepBtns = Array.from(document.querySelectorAll("[data-wizard-goto]"));
+    if (steps.length < 2) return;
+    var currentStep = 1;
+
+    function getStepControls(stepEl) {
+      return Array.from(stepEl.querySelectorAll("input, select, textarea")).filter(function (el) {
+        if (el.disabled || el.type === "hidden") return false;
+        if (el.closest('[style*="display: none"], [style*="display:none"], [hidden]')) return false;
+        if (el.closest("details") && !el.closest("details").open) return false;
+        return true;
+      });
+    }
+
+    function stepHasMissing(stepEl) {
+      return getStepControls(stepEl).filter(function (el) { return !isFieldComplete(el); });
+    }
+
+    function populateReviewSummary() {
+      var box = document.getElementById("onb-review-summary");
+      if (!box) return;
+      var lang = getLang();
+      var getVal = function (id) {
+        var el = document.getElementById(id);
+        if (!el) return "-";
+        if (el.tagName === "SELECT" && el.selectedIndex >= 0) return el.options[el.selectedIndex].text || el.value || "-";
+        return (el.value || "").trim() || "-";
+      };
+      var idNum = getVal("primary_id_number");
+      var masked = idNum.length > 4 ? ("••••" + idNum.slice(-4)) : idNum;
+      var fileInp = document.getElementById("aadhaar_file");
+      var fileLabel = (fileInp && fileInp.files && fileInp.files[0]) ? fileInp.files[0].name : "-";
+      var rows = [
+        [lang === "hi" ? "पूरा नाम" : "Full Name", getVal("full_name")],
+        [lang === "hi" ? "कमरा / फ्लैट" : "Room / Flat", getVal("room_number")],
+        [lang === "hi" ? "गृह नगर" : "Hometown", getVal("hometown")],
+        [lang === "hi" ? "पहचान पत्र" : "Primary ID", getVal("primary_id_type") + " (" + masked + ")"],
+        [lang === "hi" ? "पहचान फ़ाइल" : "ID File", fileLabel],
+        [lang === "hi" ? "आपातकालीन संपर्क" : "Emergency Contact", getVal("emergency_contact_name") + " (" + getVal("emergency_contact_phone") + ")"],
+        [lang === "hi" ? "साथ रहने वाले सदस्य" : "Additional People", getVal("tenant_num_people")],
+      ];
+      box.innerHTML = rows.map(function (r) {
+        var rowDiv = document.createElement("div");
+        rowDiv.className = "kv-row";
+        var lSpan = document.createElement("span");
+        lSpan.className = "kv-label";
+        lSpan.textContent = r[0];
+        var vSpan = document.createElement("span");
+        vSpan.className = "kv-value";
+        vSpan.textContent = r[1];
+        rowDiv.appendChild(lSpan);
+        rowDiv.appendChild(vSpan);
+        return rowDiv.outerHTML;
+      }).join("");
+    }
+
+    function showStep(n) {
+      currentStep = Math.max(1, Math.min(steps.length, n));
+      steps.forEach(function (st, idx) {
+        var active = (idx + 1) === currentStep;
+        st.classList.toggle("wizard-step-hidden", !active);
+      });
+      stepBtns.forEach(function (btn, idx) {
+        var sn = idx + 1;
+        btn.classList.toggle("active", sn === currentStep);
+        btn.classList.toggle("done", sn < currentStep);
+        btn.setAttribute("aria-current", sn === currentStep ? "step" : "false");
+      });
+      if (currentStep === steps.length) populateReviewSummary();
+      updateFormSubmitState(form);
+    }
+
+    form.querySelectorAll("[data-wizard-next]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var stepEl = steps[currentStep - 1];
+        var missing = stepHasMissing(stepEl);
+        if (missing.length > 0) {
+          missing.forEach(function (el) {
+            setFieldMissingState(el, true, getMissingMessage(el));
+          });
+          focusAndScrollMissing(missing);
+          return;
+        }
+        showStep(currentStep + 1);
+        var hdr = document.getElementById("onboarding-heading");
+        if (hdr) hdr.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+
+    form.querySelectorAll("[data-wizard-prev]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        showStep(currentStep - 1);
+      });
+    });
+
+    stepBtns.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var target = parseInt(btn.getAttribute("data-wizard-goto") || "1", 10);
+        if (target <= currentStep) {
+          showStep(target);
+          return;
+        }
+        for (var s = currentStep; s < target; s++) {
+          var missing = stepHasMissing(steps[s - 1]);
+          if (missing.length > 0) {
+            showStep(s);
+            missing.forEach(function (el) {
+              setFieldMissingState(el, true, getMissingMessage(el));
+            });
+            focusAndScrollMissing(missing);
+            return;
+          }
+        }
+        showStep(target);
+      });
+    });
+
+    form.addEventListener("submit", function (e) {
+      if (form.dataset.compressedDone === "1") return;
+      for (var s = 0; s < steps.length; s++) {
+        var missing = stepHasMissing(steps[s]);
+        if (missing.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          showStep(s + 1);
+          missing.forEach(function (el) {
+            setFieldMissingState(el, true, getMissingMessage(el));
+          });
+          focusAndScrollMissing(missing);
+          return;
+        }
+      }
+    }, true);
+
+    showStep(1);
   });
 })();

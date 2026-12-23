@@ -5,9 +5,21 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import flet as ft
 
-from i18n_app import payment_method_label, t
+from i18n_app import id_type_label, payment_method_label, t
 from supabase_api import ApiError, SupabaseApi
-from validators import MAX_UPLOAD_BYTES, format_inr, validate_doc_bytes
+from validators import MAX_UPLOAD_BYTES, format_inr, format_ist_timestamp, today_ist_iso, validate_doc_bytes
+
+CO_RESIDENT_ID_TYPES = [
+    "aadhaar",
+    "voter_id",
+    "pan",
+    "driving_license",
+    "passport",
+    "ration_card",
+    "birth_certificate",
+    "school_id",
+    "other",
+]
 
 NAVY = "#0B2545"
 BLUE = "#0F62FE"
@@ -556,15 +568,76 @@ def badge(text: str, bg: str = "#E8F0FE", fg: str = BLUE) -> ft.Container:
 
 def status_badge(status: str, lang: str = "en") -> ft.Container:
     s = (status or "pending").lower()
-    label = s.replace("_", " ").upper()
-    if s in ("rent_not_set", "neutral", "locked"):
-        return badge("RENT NOT SET" if s == "rent_not_set" and lang == "en" else ("किराया तय नहीं" if s == "rent_not_set" else label), "#E8EDF3", "#334155")
+    hi_map = {
+        "approved": "मंज़ूर",
+        "paid": "भुगतान पूर्ण",
+        "advance": "अग्रिम जमा",
+        "pending": "लंबित",
+        "pending_add": "जोड़ना लंबित",
+        "pending_edit": "बदलाव लंबित",
+        "pending_remove": "हटाना लंबित",
+        "partial": "आंशिक भुगतान",
+        "rejected": "अस्वीकृत",
+        "unpaid": "बाकी",
+        "overdue": "तिथि से बकाया",
+        "vacated": "खाली",
+        "reversed": "निरस्त",
+        "rent_not_set": "किराया तय नहीं",
+        "unread": "नई",
+        "read": "पढ़ी हुई",
+        "neutral": "सामान्य",
+        "locked": "लॉक",
+    }
+    label = hi_map.get(s, s.replace("_", " ").upper()) if lang == "hi" else (
+        "RENT NOT SET" if s == "rent_not_set" else ("ADVANCE CREDIT" if s == "advance" else s.replace("_", " ").upper())
+    )
+    if s in ("rent_not_set", "neutral", "locked", "read"):
+        return badge(label, "#E8EDF3", "#334155")
     if s in ("approved", "paid", "advance"):
-        lbl = "ADVANCE CREDIT" if s == "advance" else label
-        return badge(lbl, "#E6F4EA", GREEN)
+        return badge(label, "#E6F4EA", GREEN)
     if s in ("rejected", "unpaid", "vacated", "overdue"):
         return badge(label, "#FCE8E6", RED)
     return badge(label, "#FEF7E0", AMBER)
+
+
+def nav_badge_label(base: str, count: int) -> str:
+    if count <= 0:
+        return base
+    cap = "99+" if count > 99 else str(count)
+    return f"{base} ({cap})"
+
+
+def date_picker_field(
+    state: AppState,
+    label: str,
+    value: str = "",
+    hint: str = "YYYY-MM-DD",
+    on_pick: Optional[Callable[[], Any]] = None,
+) -> Tuple[ft.Row, ft.TextField]:
+    tf = text_field(label, value=value, hint=hint)
+    tf.expand = True
+
+    def handle_pick(e: ft.ControlEvent) -> None:
+        raw = getattr(e.control, "value", None)
+        if raw is not None:
+            tf.value = str(raw)[:10]
+            if on_pick:
+                on_pick()
+            else:
+                state.page.update()
+
+    def open_cal(_e: ft.ControlEvent) -> None:
+        dp = ft.DatePicker(on_change=handle_pick)
+        state.page.show_dialog(dp)
+
+    cal_btn = ft.IconButton(
+        icon=ft.Icons.CALENDAR_MONTH,
+        icon_color=BLUE,
+        tooltip=t("pick_date", state.lang),
+        on_click=open_cal,
+    )
+    row = ft.Row(controls=[tf, cal_btn], spacing=6, alignment=ft.MainAxisAlignment.START)
+    return row, tf
 
 
 def int_field(
