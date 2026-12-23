@@ -2,10 +2,10 @@
 {% block content %}
 
 <div class="grid-2">
-  <div class="card">
-    <h2 class="card-title">{{ t('login_title') }}</h2>
-    <p class="muted">
-      {{ 'मकान मालिक और किरायेदार दोनों Google या ईमेल और पासवर्ड से लॉग इन करें।' if lang == 'hi' else 'Property Owners and Tenants login here using Google or Email & Password.' }}
+  <section class="card" aria-labelledby="signin-heading">
+    <h1 id="signin-heading" class="page-h1">{{ t('login_title') }}</h1>
+    <p class="page-subtitle" style="margin-bottom:14px;">
+      {{ 'मकान मालिक और किरायेदार दोनों Google या ईमेल और पासवर्ड से लॉग इन करें।' if lang == 'hi' else 'Property Owners and Tenants sign in here with Google or Email & Password.' }}
     </p>
 
     {% if lockout and (lockout.remaining_seconds > 0 or lockout.requires_admin_unlock) %}
@@ -26,6 +26,7 @@
           {{ 'प्रतीक्षा समय:' if lang == 'hi' else 'Wait time:' }} {{ lockout.remaining_seconds }}s
         {% endif %}
       </div>
+      <div style="font-size:13px;margin-top:4px;">{{ t('lockout_recovery_help') }}</div>
     </div>
     {% endif %}
 
@@ -39,25 +40,29 @@
     <form method="post" action="/login">
       <div class="form-group">
         <label for="login_identifier">{{ t('email_or_mobile') }} *</label>
-        <input id="login_identifier" name="identifier" type="email" autocomplete="username" required placeholder="name@example.com">
+        <input id="login_identifier" name="identifier" type="email" autocomplete="username" required placeholder="name@example.com" value="{{ form_data.get('login_identifier', '') if form_data else '' }}">
       </div>
       <div class="form-group">
         <label for="login_credential">{{ t('password_or_pin') }} *</label>
-        <input id="login_credential" name="credential" type="password" autocomplete="current-password" required placeholder="••••••••">
+        <div class="pwd-wrap">
+          <input id="login_credential" name="credential" type="password" autocomplete="current-password" required placeholder="••••••••">
+          <button type="button" class="pwd-toggle" data-pwd-toggle="login_credential" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+        </div>
       </div>
       <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">{{ t('login_btn') }}</button>
     </form>
-    <div style="margin-top:8px;text-align:right;">
-      <a href="/forgot-password" style="font-size:13px;color:#0f62fe;">{{ t('forgot_password_link') }}</a>
+    <div style="margin-top:10px;text-align:right;">
+      <a href="/forgot-password" style="font-size:13px;font-weight:600;color:var(--primary-dark);">{{ t('forgot_password_link') }}</a>
     </div>
     <hr class="divider">
-    <p class="help-text">
+    <p class="help-text" style="margin-bottom:0;">
       {{ 'अगर आप खुद फॉर्म नहीं भर पा रहे हैं, तो मकान मालिक आपका पूरा विवरण भर देंगे।' if lang == 'hi' else 'Need assistance? The Property Owner can fill out your details for you.' }}
     </p>
-  </div>
+  </section>
 
-  <div id="register-card" class="card">
-    <h2 class="card-title">{{ t('new_tenant_register') }}</h2>
+  <section id="register-card" class="card" aria-labelledby="register-heading">
+    <div class="hero-eyebrow">{{ t('create_account_heading') }}</div>
+    <h2 id="register-heading" class="section-h2" style="font-size:19px;">{{ t('new_tenant_register') }}</h2>
     {% if not owners %}
       <div class="alert alert-warn" style="font-size:14px;">
         {{ 'अभी कोई मंज़ूर मकान मालिक उपलब्ध नहीं है। मालिक के रजिस्टर व एडमिन मंज़ूरी के बाद आप रजिस्टर कर सकते हैं।' if lang == 'hi' else 'No approved Property Owner is registered yet. Once an Owner registers and is approved by Admin, you can register here.' }}
@@ -73,26 +78,29 @@
     <form method="post" action="/register-tenant">
       <div class="form-group">
         <label for="reg_name">{{ t('full_name') }} *</label>
-        <input id="reg_name" name="full_name" type="text" required placeholder="{{ 'आपका पूरा नाम' if lang == 'hi' else 'Your full name' }}">
+        <input id="reg_name" name="full_name" type="text" autocomplete="name" required placeholder="{{ 'आपका पूरा नाम' if lang == 'hi' else 'Your full name' }}" value="{{ form_data.get('reg_name', '') if form_data else '' }}">
       </div>
       <div class="form-group">
         <label for="reg_phone">{{ t('mobile_number') }} *</label>
-        <input id="reg_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+        <input id="reg_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="tel" required placeholder="9876543210" value="{{ form_data.get('reg_phone', '') if form_data else '' }}">
       </div>
       <div class="form-group">
         <label for="reg_email">{{ t('email_label') }} *</label>
-        <input id="reg_email" name="email" type="email" autocomplete="email" required placeholder="name@example.com">
+        <input id="reg_email" name="email" type="email" autocomplete="email" required placeholder="name@example.com" value="{{ form_data.get('reg_email', '') if form_data else '' }}">
       </div>
       <div class="form-group">
         <label for="reg_password">{{ t('password_label') }} *</label>
-        <input id="reg_password" name="password" type="password" minlength="8" autocomplete="new-password" required placeholder="{{ 'कम से कम 8 अक्षर' if lang == 'hi' else 'At least 8 characters' }}">
+        <div class="pwd-wrap">
+          <input id="reg_password" name="password" type="password" minlength="8" autocomplete="new-password" required placeholder="{{ 'कम से कम 8 अक्षर' if lang == 'hi' else 'At least 8 characters' }}">
+          <button type="button" class="pwd-toggle" data-pwd-toggle="reg_password" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+        </div>
       </div>
       {% if owners|length > 1 %}
       <div class="form-group">
         <label for="owner_code">{{ t('owner_id_label') }} *</label>
         <select id="owner_code" name="owner_code" required>
           {% for ow in owners %}
-          <option value="{{ ow.owner_code }}">{{ ow.owner_code }} — {{ ow.full_name }} ({{ ow.property_name }})</option>
+          <option value="{{ ow.owner_code }}" {{ 'selected' if form_data and form_data.get('owner_code') == ow.owner_code else '' }}>{{ ow.owner_code }} — {{ ow.full_name }} ({{ ow.property_name }})</option>
           {% endfor %}
         </select>
       </div>
@@ -103,6 +111,15 @@
         &bull; {{ t('owner_id_label') }}: <strong>{{ owners[0].owner_code }}</strong>
       </div>
       {% endif %}
+      <div class="form-group">
+        <label for="reg_consent" style="display:flex;gap:10px;align-items:flex-start;font-weight:500;">
+          <input id="reg_consent" type="checkbox" name="consent_accepted" value="1" required {{ 'checked' if form_data and form_data.get('consent_accepted') else '' }} style="width:20px;height:20px;margin-top:2px;flex-shrink:0;">
+          <span>
+            {{ t('privacy_consent_label') }}
+            (<a href="/privacy" target="_blank">{{ t('privacy_policy_link') }}</a>) *
+          </span>
+        </label>
+      </div>
       <button type="submit" class="btn btn-success btn-block">{{ t('register_tenant_btn') }}</button>
       <p class="help-text" style="margin-top:8px;">
         {{ 'ईमेल से रजिस्टर करने पर आपके ईमेल पर एक सत्यापन लिंक आएगा; लिंक पर क्लिक करते ही आप सीधे लॉग इन हो जाएंगे।' if lang == 'hi' else 'After registering, click the verification link sent to your email to verify and log in directly.' }}
@@ -110,12 +127,12 @@
     </form>
     {% endif %}
 
-    <div style="margin-top:12px;text-align:center;">
-      <a href="/register-owner" style="font-size:12px;color:#526273;text-decoration:underline;">
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);text-align:center;">
+      <a href="/register-owner" style="font-size:13px;font-weight:600;color:var(--muted);text-decoration:underline;display:inline-flex;align-items:center;min-height:36px;">
         {{ t('owner_register_small_link') }}
       </a>
     </div>
-  </div>
+  </section>
 </div>
 
 {% endblock %}

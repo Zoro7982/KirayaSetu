@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card" style="max-width:460px;margin:0 auto;">
+<section class="card" style="max-width:460px;margin:0 auto;" aria-labelledby="admin-auth-h1">
   {% if not admin_exists %}
-  <h2 class="card-title">{{ 'प्रथम एडमिन सेटअप' if lang == 'hi' else 'First-Time Admin Setup' }}</h2>
-  <p class="muted">{{ 'सिस्टम एडमिन खाता बनाएँ — Google या ईमेल और पासवर्ड से सेटअप करें (केवल पहली बार)।' if lang == 'hi' else 'Create the system Admin account using Google Sign-In or Email & Password (only visible before an Admin exists).' }}</p>
+  <h1 id="admin-auth-h1" class="page-h1">{{ 'प्रथम एडमिन सेटअप' if lang == 'hi' else 'First-Time Admin Setup' }}</h1>
+  <p class="page-subtitle" style="margin-bottom:14px;">{{ 'सिस्टम एडमिन खाता बनाएँ — Google या ईमेल और पासवर्ड से सेटअप करें (केवल पहली बार)।' if lang == 'hi' else 'Create the system Admin account using Google Sign-In or Email & Password (only visible before an Admin exists).' }}</p>
 
   <a href="/auth/google?mode=admin_setup" class="btn btn-google btn-block">
     <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
@@ -15,25 +15,28 @@
 
   <form method="post" action="/ks-admin/setup">
     <div class="form-group">
-      <label>{{ t('full_name') }} *</label>
-      <input name="full_name" type="text" required>
+      <label for="adm_setup_name">{{ t('full_name') }} *</label>
+      <input id="adm_setup_name" name="full_name" type="text" required>
     </div>
     <div class="form-group">
-      <label>{{ t('mobile_number') }} *</label>
-      <input name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+      <label for="adm_setup_phone">{{ t('mobile_number') }} *</label>
+      <input id="adm_setup_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
     </div>
     <div class="form-group">
-      <label>{{ t('email_label') }} *</label>
-      <input name="email" type="email" required placeholder="admin@example.com">
+      <label for="adm_setup_email">{{ t('email_label') }} *</label>
+      <input id="adm_setup_email" name="email" type="email" autocomplete="email" required placeholder="admin@example.com">
     </div>
     <div class="form-group">
-      <label>{{ t('password_label') }} *</label>
-      <input name="password" type="password" minlength="8" required placeholder="••••••••">
+      <label for="adm_setup_pwd">{{ t('password_label') }} *</label>
+      <div class="pwd-wrap">
+        <input id="adm_setup_pwd" name="password" type="password" minlength="8" autocomplete="new-password" required placeholder="••••••••">
+        <button type="button" class="pwd-toggle" data-pwd-toggle="adm_setup_pwd" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+      </div>
     </div>
     <button type="submit" class="btn btn-primary btn-block">{{ 'एडमिन खाता बनाएँ' if lang == 'hi' else 'Create Admin Account' }}</button>
   </form>
   {% else %}
-  <h2 class="card-title">{{ 'एडमिन लॉग इन' if lang == 'hi' else 'Admin Login' }}</h2>
+  <h1 id="admin-auth-h1" class="page-h1" style="margin-bottom:12px;">{{ 'एडमिन लॉग इन' if lang == 'hi' else 'Admin Login' }}</h1>
 
   {% if lockout and (lockout.remaining_seconds > 0 or lockout.requires_admin_unlock) %}
   <div
@@ -61,19 +64,22 @@
 
   <form method="post" action="/ks-admin/login">
     <div class="form-group">
-      <label>{{ t('email_label') }} *</label>
-      <input name="identifier" type="email" required placeholder="admin@email.com">
+      <label for="adm_login_id">{{ t('email_label') }} *</label>
+      <input id="adm_login_id" name="identifier" type="email" autocomplete="username" required placeholder="admin@email.com">
     </div>
     <div class="form-group">
-      <label>{{ t('password_or_pin') }} *</label>
-      <input name="credential" type="password" required placeholder="••••••••">
+      <label for="adm_login_pwd">{{ t('password_or_pin') }} *</label>
+      <div class="pwd-wrap">
+        <input id="adm_login_pwd" name="credential" type="password" autocomplete="current-password" required placeholder="••••••••">
+        <button type="button" class="pwd-toggle" data-pwd-toggle="adm_login_pwd" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+      </div>
     </div>
     <button id="admin-login-btn" type="submit" class="btn btn-primary btn-block">{{ t('login_btn') }}</button>
   </form>
-  <div style="margin-top:8px;text-align:right;">
-    <a href="/forgot-password" style="font-size:13px;color:#0f62fe;">{{ t('forgot_password_link') }}</a>
+  <div style="margin-top:10px;text-align:right;">
+    <a href="/forgot-password" style="font-size:13px;font-weight:600;color:var(--primary-dark);">{{ t('forgot_password_link') }}</a>
   </div>
   {% endif %}
-</div>
+</section>
 
 {% endblock %}

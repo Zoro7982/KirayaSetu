@@ -3,7 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-kirayasetu-proxy-secret, x-kirayasetu-visitor-ip",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -29,8 +29,25 @@ function isValidPhone(phone: string): boolean {
   return /^[0-9]{10}$/.test(phone);
 }
 
-// Authoritative perimeter IP only (Cloudflare overwrites cf-connecting-ip; ignore client-spoofable X-Forwarded-For).
+function timingSafeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+// Authoritative perimeter IP only (Cloudflare overwrites cf-connecting-ip, or verified FastAPI proxy with shared INTERNAL_PROXY_SECRET).
 function getClientIp(req: Request): string {
+  const proxySecret = (Deno.env.get("INTERNAL_PROXY_SECRET") ?? "").trim();
+  const hdrSecret = (req.headers.get("x-kirayasetu-proxy-secret") ?? "").trim();
+  if (proxySecret && timingSafeEqual(hdrSecret, proxySecret)) {
+    const forwardedVisitor = (req.headers.get("x-kirayasetu-visitor-ip") ?? "").trim();
+    if (/^[0-9a-fA-F:.]{3,64}$/.test(forwardedVisitor)) {
+      return forwardedVisitor;
+    }
+  }
   const cf = (req.headers.get("cf-connecting-ip") ?? "").trim();
   return cf ? cf.slice(0, 64) : "unknown";
 }
@@ -1568,7 +1585,10 @@ Deno.serve(async (req: Request) => {
       const password = String(body.password ?? "");
       const hometown = String(body.hometown ?? "").trim();
       const lastLocation = String(body.last_location ?? "").trim();
-      const aadhaarNumber = String(body.aadhaar_number ?? "").replace(/\D/g, "");
+      const primaryIdType = String(body.primary_id_type ?? "aadhaar").trim().toLowerCase() || "aadhaar";
+      const rawPrimaryNum = String(body.primary_id_number ?? body.aadhaar_number ?? "").trim();
+      const aadhaarDigits = primaryIdType === "aadhaar" ? rawPrimaryNum.replace(/\D/g, "") : "";
+      const primaryIdNumber = primaryIdType === "aadhaar" ? aadhaarDigits : rawPrimaryNum;
       const emName = String(body.emergency_contact_name ?? "").trim();
       const emRel = String(body.emergency_contact_relation ?? "").trim();
       const emPhone = normalizePhone(body.emergency_contact_phone);
@@ -1581,8 +1601,14 @@ Deno.serve(async (req: Request) => {
       if (!ownerId || !fullName || !hometown || !lastLocation) {
         return json({ error: "Owner, full name, hometown, and previous address are required" }, 400);
       }
-      if (aadhaarNumber.length !== 12 || !isValidPhone(emPhone) || !emName) {
-        return json({ error: "12-digit Aadhaar and Emergency Contact (name + 10-digit phone) are required" }, 400);
+      if (!["aadhaar", "voter_id", "pan", "driving_license", "passport", "ration_card"].includes(primaryIdType)) {
+        return json({ error: "Select a valid approved ID type" }, 400);
+      }
+      if ((primaryIdType === "aadhaar" && aadhaarDigits.length !== 12) || (primaryIdType !== "aadhaar" && primaryIdNumber.length < 4)) {
+        return json({ error: "Valid approved ID number is required (12 digits for Aadhaar, or 4+ chars)" }, 400);
+      }
+      if (!isValidPhone(emPhone) || !emName) {
+        return json({ error: "Emergency Contact (name + 10-digit phone) is required" }, 400);
       }
       if (phone && !isValidPhone(phone)) return json({ error: "Tenant phone must be 10 digits" }, 400);
       if (email && !isRealEmail(email)) return json({ error: "Enter a valid Email ID" }, 400);
@@ -1621,7 +1647,9 @@ Deno.serve(async (req: Request) => {
           email_verified: Boolean(email),
           hometown,
           last_location: lastLocation,
-          aadhaar_number: aadhaarNumber,
+          primary_id_type: primaryIdType,
+          primary_id_number: primaryIdNumber,
+          aadhaar_number: primaryIdType === "aadhaar" ? aadhaarDigits : null,
           emergency_contact_name: emName,
           emergency_contact_relation: emRel,
           emergency_contact_phone: emPhone,
@@ -1659,7 +1687,10 @@ Deno.serve(async (req: Request) => {
       const newPassword = String(body.password ?? "");
       const hometown = String(body.hometown ?? existing.hometown).trim();
       const lastLocation = String(body.last_location ?? existing.last_location).trim();
-      const aadhaarNumber = String(body.aadhaar_number ?? existing.aadhaar_number).replace(/\D/g, "");
+      const primaryIdType = String(body.primary_id_type ?? existing.primary_id_type ?? "aadhaar").trim().toLowerCase() || "aadhaar";
+      const rawPrimaryNum = String(body.primary_id_number ?? body.aadhaar_number ?? existing.primary_id_number ?? existing.aadhaar_number ?? "").trim();
+      const aadhaarDigits = primaryIdType === "aadhaar" ? rawPrimaryNum.replace(/\D/g, "") : "";
+      const primaryIdNumber = primaryIdType === "aadhaar" ? aadhaarDigits : rawPrimaryNum;
       const secType = String(body.secondary_id_type ?? "").trim() || null;
       const secNum = String(body.secondary_id_number ?? "").trim();
       const emName = String(body.emergency_contact_name ?? existing.emergency_contact_name).trim();
@@ -1671,8 +1702,11 @@ Deno.serve(async (req: Request) => {
         ? String(body.approval_status)
         : existing.approval_status;
 
-      if (!fullName || !hometown || !lastLocation || aadhaarNumber.length !== 12 || !isValidPhone(emPhone) || !emName) {
-        return json({ error: "Required tenant fields, 12-digit Aadhaar, or 10-digit emergency phone invalid." }, 400);
+      if (!fullName || !hometown || !lastLocation || !isValidPhone(emPhone) || !emName) {
+        return json({ error: "Required tenant fields or 10-digit emergency phone invalid." }, 400);
+      }
+      if ((primaryIdType === "aadhaar" && aadhaarDigits.length !== 12) || (primaryIdType !== "aadhaar" && primaryIdNumber.length < 4)) {
+        return json({ error: "Valid approved ID number is required." }, 400);
       }
       if (phone !== null && !isValidPhone(phone)) return json({ error: "Tenant phone must be 10 digits" }, 400);
       if (email !== null && !isRealEmail(email)) return json({ error: "Enter a valid Email ID" }, 400);
@@ -1717,7 +1751,9 @@ Deno.serve(async (req: Request) => {
           email_verified: Boolean(email),
           hometown,
           last_location: lastLocation,
-          aadhaar_number: aadhaarNumber,
+          primary_id_type: primaryIdType,
+          primary_id_number: primaryIdNumber,
+          aadhaar_number: primaryIdType === "aadhaar" ? aadhaarDigits : null,
           secondary_id_type: secType,
           secondary_id_number: secNum,
           emergency_contact_name: emName,
@@ -1858,6 +1894,8 @@ Deno.serve(async (req: Request) => {
         property_address: propertyAddress,
         preferred_language: lang,
         approval_status: "pending",
+        consent_accepted_at: body.consent_accepted === false ? null : new Date().toISOString(),
+        privacy_notice_version: String(body.privacy_notice_version ?? "v1"),
       });
       if (ownerErr) {
         await admin.auth.admin.deleteUser(newUserId);

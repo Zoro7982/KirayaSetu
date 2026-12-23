@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 import weakref
 
 import httpx
@@ -110,6 +110,36 @@ _DB_ERROR_MAP = [
         "MONTHLY_DUES_IMMUTABLE",
         "Monthly rent records are fixed once created.",
         "मासिक किराये का रिकॉर्ड बनने के बाद बदला नहीं जा सकता।",
+    ),
+    (
+        "PRIVACY_CONSENT_REQUIRED",
+        "Please accept the privacy & data consent notice before submitting.",
+        "सबमिट करने से पहले कृपया गोपनीयता और डेटा सहमति स्वीकार करें।",
+    ),
+    (
+        "INVALID_PRIMARY_ID",
+        "Please enter a valid approved ID number (12 digits for Aadhaar, or at least 4 characters for other IDs).",
+        "कृपया सही पहचान पत्र नंबर दर्ज करें (आधार के लिए 12 अंक, या अन्य आईडी के लिए कम से कम 4 अक्षर)।",
+    ),
+    (
+        "STAGED_FILE_MISSING",
+        "Uploaded document could not be verified. Please re-attach the file and retry.",
+        "अपलोड किया गया दस्तावेज़ सत्यापित नहीं हो सका। कृपया फाइल दोबारा चुनें।",
+    ),
+    (
+        "CO_RESIDENT_REQUIRED",
+        "Please fill compulsory details and ID uploads for every co-resident.",
+        "कृपया हर सह-निवासी का अनिवार्य विवरण और आईडी अपलोड भरें।",
+    ),
+    (
+        "OWNER_NOT_FOUND",
+        "Selected Property Owner account is unavailable or not yet approved.",
+        "चुना गया मकान मालिक खाता उपलब्ध नहीं है या अभी स्वीकृत नहीं हुआ है।",
+    ),
+    (
+        "OWNER_MISMATCH",
+        "Selected Property Owner does not match your registered account.",
+        "चुना गया मकान मालिक आपके पंजीकृत खाते से मेल नहीं खाता।",
     ),
 ]
 
@@ -269,6 +299,23 @@ class SupabaseApi:
         if res.status_code >= 400:
             raise self._parse_err(res)
         return path
+
+    async def delete_file(self, path: str, token: str) -> None:
+        if not path:
+            return
+        try:
+            client = self._get_client()
+            await client.delete(
+                f"{self.url}/storage/v1/object/tenant-docs/{path}",
+                headers=self._headers(token),
+            )
+        except Exception:
+            pass
+
+    async def delete_files(self, paths: List[str], token: str) -> None:
+        for p in paths:
+            if p:
+                await self.delete_file(p, token)
 
     async def signed_url(self, path: str, token: str) -> str:
         client = self._get_client()

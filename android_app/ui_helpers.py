@@ -13,12 +13,14 @@ NAVY = "#0B2545"
 BLUE = "#0F62FE"
 GREEN = "#137333"
 RED = "#C5221F"
-AMBER = "#B06000"
+AMBER = "#8A4B00"
 INACTIVE_BTN_BG = "#94A3B8"
-BG = "#F4F6FA"
+BG = "#F2F4F7"
 CARD_BG = "#FFFFFF"
-BORDER = "#D9E1EC"
-MUTED = "#5C6878"
+BORDER = "#DCE3EC"
+MUTED = "#4B5C6E"
+HERO_BG = "#EEF4FF"
+HERO_BORDER = "#C7DAFE"
 
 
 @dataclass
@@ -194,6 +196,61 @@ async def show_receipt_dialog(state: AppState, payment: Dict[str, Any]) -> None:
         actions=[ft.FilledButton(content="Close" if lang == "en" else "बंद करें", on_click=lambda _: state.page.pop_dialog())],
     )
     state.page.show_dialog(dlg)
+
+
+def show_privacy_dialog(state: AppState) -> None:
+    lang = state.lang
+    body_text = (
+        "1. संग्रहित डेटा: नाम, मोबाइल, ईमेल, मूल निवास, पिछला पता, आपातकालीन संपर्क व मान्य पहचान पत्र (बिना मास्क आधार की अनिवार्यता के — आधार, वोटर आईडी, पैन, डीएल, पासपोर्ट या राशन कार्ड, JPG/PDF अधिकतम 2 MB)। अपलोड फोटो से EXIF/लोकेशन हटाया जाता है।\n\n"
+        "2. किसके लिए सुलभ: केवल आपके मंज़ूर मकान मालिक और एडमिन आपका रिकॉर्ड व दस्तावेज़ देख सकते हैं।\n\n"
+        "3. स्वतः हटाना (Scheduled Purge): कमरा खाली करने के 6 महीने बाद और हटाए जाने के 14 दिन बाद डेटा व दस्तावेज़ स्थायी रूप से मिटा दिए जाते हैं।"
+        if lang == "hi"
+        else
+        "1. Data Collected: Name, email, mobile, hometown, previous address, emergency contact, and any approved ID (Aadhaar, Voter ID, PAN, Driving License, Passport, or Ration Card — JPG/PDF <= 2 MB, EXIF location stripped automatically).\n\n"
+        "2. Who Sees It: Only your Admin-approved active Property Owner and authorized Admins can review your profile & documents.\n\n"
+        "3. Scheduled Purge: Vacated records are purged after 6 months; deleted records after 14 days. Unapproved profiles can be deleted immediately."
+    )
+    dlg = ft.AlertDialog(
+        modal=True,
+        title=ft.Text(t("privacy_policy", lang), weight=ft.FontWeight.BOLD, size=17),
+        content=ft.Column([ft.Text(body_text, size=13)], tight=True, scroll=ft.ScrollMode.AUTO, width=360),
+        actions=[ft.FilledButton(content="Close" if lang == "en" else "बंद करें", on_click=lambda _: state.page.pop_dialog())],
+    )
+    state.page.show_dialog(dlg)
+
+
+async def show_reveal_ids_dialog(state: AppState, tenant_id: str) -> None:
+    lang = state.lang
+    try:
+        res = await state.api.rpc("reveal_tenant_sensitive_ids", state.access_token, {"p_tenant_id": tenant_id})
+        data = res if isinstance(res, dict) else {}
+        lines: List[ft.Control] = [
+            ft.Text(
+                f"{id_type_label(str(data.get('primary_id_type') or 'aadhaar'))}: {data.get('primary_id_number') or data.get('aadhaar_number') or '-'}",
+                size=14,
+                weight=ft.FontWeight.BOLD,
+            )
+        ]
+        if data.get("secondary_id_number"):
+            lines.append(
+                ft.Text(f"{id_type_label(str(data.get('secondary_id_type') or 'other'))}: {data['secondary_id_number']}", size=13)
+            )
+        members = data.get("members") or []
+        if members:
+            lines.append(ft.Divider(height=8))
+            for m in members:
+                lines.append(
+                    ft.Text(f"• {m.get('full_name', '')} ({id_type_label(str(m.get('id_type') or ''))}): {m.get('id_number', '-')}", size=13)
+                )
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(t("reveal_ids_btn", lang), weight=ft.FontWeight.BOLD, size=16),
+            content=ft.Column(lines, tight=True, scroll=ft.ScrollMode.AUTO, spacing=6),
+            actions=[ft.FilledButton(content="Close" if lang == "en" else "बंद करें", on_click=lambda _: state.page.pop_dialog())],
+        )
+        state.page.show_dialog(dlg)
+    except Exception as exc:
+        show_api_error(state, exc)
 
 
 async def pick_doc(
@@ -388,6 +445,11 @@ class FormValidator:
             else:
                 ctrl.border = ft.Border.all(1, BORDER)
                 ctrl.bgcolor = "#F8FAFC"
+        elif isinstance(ctrl, ft.Checkbox):
+            if has_error:
+                ctrl.label_style = ft.TextStyle(weight=ft.FontWeight.BOLD, color=RED)
+            else:
+                ctrl.label_style = None
 
     def bind(self, *controls: ft.Control) -> None:
         for ctrl in controls:
@@ -405,6 +467,13 @@ class FormValidator:
                         p(e)
                     self.on_field_edit(c)
                 ctrl.on_select = _on_dd
+            elif isinstance(ctrl, ft.Checkbox):
+                prev = ctrl.on_change
+                def _on_cb(e: ft.ControlEvent, p: Any = prev, c: ft.Control = ctrl) -> None:
+                    if p:
+                        p(e)
+                    self.on_field_edit(c)
+                ctrl.on_change = _on_cb
 
     def on_field_edit(self, edited: Optional[ft.Control] = None) -> None:
         rules = self.rules_provider()
@@ -466,10 +535,14 @@ def card(controls: List[ft.Control], bgcolor: str = CARD_BG, border_color: str =
     return ft.Container(
         bgcolor=bgcolor,
         border=ft.Border.all(1, border_color),
-        border_radius=12,
-        padding=12,
+        border_radius=16,
+        padding=14,
         content=ft.Column(controls=controls, spacing=8, tight=True),
     )
+
+
+def hero_card(controls: List[ft.Control]) -> ft.Container:
+    return card(controls, bgcolor=HERO_BG, border_color=HERO_BORDER)
 
 
 def badge(text: str, bg: str = "#E8F0FE", fg: str = BLUE) -> ft.Container:
@@ -628,7 +701,7 @@ def make_appbar(
         if state.render_fn:
             await state.render_fn()
 
-    title_ctrl: ft.Control = ft.Text(title_text, color="#FFFFFF", weight=ft.FontWeight.BOLD, size=18)
+    title_ctrl: ft.Control = ft.Text(title_text, color=NAVY, weight=ft.FontWeight.BOLD, size=18)
     if on_title_long_press:
         title_ctrl = ft.GestureDetector(
             content=title_ctrl,
@@ -641,22 +714,22 @@ def make_appbar(
             r = back_cb()
             if hasattr(r, "__await__"):
                 await r
-        leading = ft.IconButton(icon=ft.Icons.ARROW_BACK, icon_color="#FFFFFF", on_click=go_back)
+        leading = ft.IconButton(icon=ft.Icons.ARROW_BACK, icon_color=NAVY, on_click=go_back)
 
     actions: List[ft.Control] = [
         ft.TextButton(
             content="हिन्दी" if state.lang == "en" else "EN",
-            style=ft.ButtonStyle(color="#FFFFFF"),
+            style=ft.ButtonStyle(color=BLUE),
             on_click=toggle_lang,
         )
     ]
     if show_logout and state.access_token:
-        actions.append(ft.IconButton(icon=ft.Icons.LOGOUT, icon_color="#FFFFFF", tooltip=t("logout", state.lang), on_click=do_logout))
+        actions.append(ft.IconButton(icon=ft.Icons.LOGOUT, icon_color=NAVY, tooltip=t("logout", state.lang), on_click=do_logout))
 
     return ft.AppBar(
         leading=leading,
         title=title_ctrl,
-        bgcolor=NAVY,
+        bgcolor="#FFFFFF",
         center_title=False,
         actions=actions,
     )

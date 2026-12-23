@@ -109,6 +109,36 @@ _DB_ERROR_MAP: List[Tuple[str, str, str]] = [
         "Monthly rent records are fixed once created.",
         "एक बार बनने के बाद मासिक किराये का रिकॉर्ड बदला नहीं जा सकता।",
     ),
+    (
+        "PRIVACY_CONSENT_REQUIRED",
+        "Please accept the privacy & data consent notice before submitting.",
+        "सबमिट करने से पहले कृपया गोपनीयता और डेटा सहमति स्वीकार करें।",
+    ),
+    (
+        "INVALID_PRIMARY_ID",
+        "Please enter a valid approved ID number (12 digits for Aadhaar, or at least 4 characters for other IDs).",
+        "कृपया सही पहचान पत्र नंबर दर्ज करें (आधार के लिए 12 अंक, या अन्य आईडी के लिए कम से कम 4 अक्षर)।",
+    ),
+    (
+        "STAGED_FILE_MISSING",
+        "Uploaded document could not be verified. Please re-attach the JPG or PDF file and retry.",
+        "अपलोड किया गया दस्तावेज़ सत्यापित नहीं हो सका। कृपया JPG या PDF फाइल दोबारा चुनें।",
+    ),
+    (
+        "CO_RESIDENT_REQUIRED",
+        "Please fill compulsory details and ID uploads for every co-resident.",
+        "कृपया हर सह-निवासी का अनिवार्य विवरण और आईडी अपलोड भरें।",
+    ),
+    (
+        "OWNER_NOT_FOUND",
+        "Selected Property Owner account is unavailable or not yet approved.",
+        "चुना गया मकान मालिक खाता उपलब्ध नहीं है या अभी स्वीकृत नहीं हुआ है।",
+    ),
+    (
+        "OWNER_MISMATCH",
+        "Selected Property Owner does not match your registered account.",
+        "चुना गया मकान मालिक आपके पंजीकृत खाते से मेल नहीं खाता।",
+    ),
 ]
 
 
@@ -213,9 +243,13 @@ class SupabaseClient:
         name: str,
         payload: Dict[str, Any],
         access_token: Optional[str] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/functions/v1/{name}"
-        headers = self._headers(access_token, {"Content-Type": "application/json"})
+        merged: Dict[str, str] = {"Content-Type": "application/json"}
+        if extra_headers:
+            merged.update(extra_headers)
+        headers = self._headers(access_token, merged)
         resp = await self._request("POST", url, json=payload, headers=headers)
         if resp.status_code >= 400:
             msg, msg_hi, data = self._extract_error_payload(resp)
@@ -407,6 +441,31 @@ class SupabaseClient:
             raise SupabaseError(msg, resp.status_code, msg_hi)
         ct = resp.headers.get("content-type", "application/octet-stream")
         return resp.content, ct
+
+    async def delete_file(
+        self,
+        bucket: str,
+        object_path: str,
+        access_token: str,
+    ) -> None:
+        if not object_path:
+            return
+        url = f"{self.base_url}/storage/v1/object/{bucket}/{object_path}"
+        headers = self._headers(access_token)
+        try:
+            await self._request("DELETE", url, headers=headers)
+        except SupabaseError:
+            pass
+
+    async def delete_files(
+        self,
+        bucket: str,
+        object_paths: List[str],
+        access_token: str,
+    ) -> None:
+        for p in object_paths:
+            if p:
+                await self.delete_file(bucket, p, access_token)
 
 
 db = SupabaseClient()

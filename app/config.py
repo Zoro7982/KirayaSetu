@@ -16,6 +16,7 @@ class Settings:
         self.app_secret_key: str = os.getenv("APP_SECRET_KEY") or _EPHEMERAL_SECRET
         self.app_env: str = os.getenv("APP_ENV", "development")
         self.port: int = int(os.getenv("PORT", "8000"))
+        self.internal_proxy_secret: str = os.getenv("INTERNAL_PROXY_SECRET", "").strip()
 
     @property
     def is_production(self) -> bool:

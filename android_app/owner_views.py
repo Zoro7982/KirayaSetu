@@ -23,12 +23,13 @@ from ui_helpers import (
     file_upload_box,
     int_field,
     make_appbar,
-    mount_screen,
+    mount_screen as _mount_screen,
     open_doc_url,
     pick_doc,
     scroll_col,
     show_api_error,
     show_confirm,
+    show_privacy_dialog,
     show_reason_dialog,
     show_receipt_dialog,
     show_snack,
@@ -36,7 +37,16 @@ from ui_helpers import (
     text_field,
     wrap_row,
 )
-from validators import current_billing_month, format_inr, normalize_phone, parse_whole_number, today_ist_iso
+from validators import (
+    APPROVED_PRIMARY_ID_TYPES,
+    PRIVACY_NOTICE_VERSION,
+    current_billing_month,
+    format_inr,
+    normalize_phone,
+    parse_whole_number,
+    today_ist_iso,
+    validate_primary_id,
+)
 
 
 async def _fetch_owner_data(state: AppState) -> Dict[str, Any]:
@@ -80,7 +90,7 @@ async def _fetch_owner_data(state: AppState) -> Dict[str, Any]:
 
 
 def _sync_owner_bg(state: AppState) -> None:
-    if state.extra.get("owner_syncing"):
+    if state.extra.get("owner_syncing") or state.extra.get("owner_subview") or state.extra.get("owner_form_dirty"):
         return
 
     async def _job() -> None:
@@ -89,7 +99,9 @@ def _sync_owner_bg(state: AppState) -> None:
             fresh = await _fetch_owner_data(state)
             prev = state.extra.get("owner_cache")
             state.extra["owner_cache"] = fresh
-            if state.role == "owner" and state.access_token and not state.extra.get("owner_subview") and fresh != prev:
+            if state.extra.get("owner_subview") or state.extra.get("owner_form_dirty"):
+                return
+            if state.role == "owner" and state.access_token and fresh != prev:
                 await render_owner_screen(state, from_bg=True)
         except Exception:
             pass
@@ -105,30 +117,48 @@ def _run_optimistic_owner(
     remote_call: Callable[[], Any],
     success_msg: str,
 ) -> None:
-    cache = state.extra.get("owner_cache")
-    if cache:
-        mutate_cache(cache)
-    show_snack(state, success_msg)
-    state.page.run_task(render_owner_screen, state, True)
-
-    async def _bg() -> None:
+    async def _exec() -> None:
         try:
             await remote_call()
+            state.extra["owner_form_dirty"] = False
             fresh = await _fetch_owner_data(state)
             state.extra["owner_cache"] = fresh
+            clean_msg = success_msg.replace(" Syncing in background...", "").replace(" Syncing...", "")
+            show_snack(state, clean_msg)
             if state.role == "owner" and state.access_token and not state.extra.get("owner_subview"):
                 await render_owner_screen(state, from_bg=True)
         except Exception as exc:
             show_api_error(state, exc)
-            try:
-                fresh = await _fetch_owner_data(state)
-                state.extra["owner_cache"] = fresh
-                if state.role == "owner" and state.access_token:
-                    await render_owner_screen(state, from_bg=True)
-            except Exception:
-                pass
 
-    state.page.run_task(_bg)
+    state.page.run_task(_exec)
+
+
+def _is_read_only(owner: Dict[str, Any]) -> bool:
+    """A previously approved owner waiting for re-approval can view but not change records."""
+    return bool(owner.get("was_approved")) and owner.get("approval_status") == "pending" and owner.get("is_active", True) is not False
+
+
+def _hide_write_controls(control: Any) -> None:
+    if control is None or isinstance(control, str):
+        return
+    if getattr(control, "data", None) == "write":
+        control.visible = False
+    for child in getattr(control, "controls", None) or []:
+        _hide_write_controls(child)
+    _hide_write_controls(getattr(control, "content", None))
+
+
+def mount_screen(state: AppState, appbar: Any, body: Any, navbar: Any = None) -> None:
+    """Owner screens: apply read-only mode before showing."""
+    if state.extra.get("owner_read_only"):
+        _hide_write_controls(body)
+        note = (
+            "आपका बदलाव एडमिन की मंज़ूरी के इंतज़ार में है। अभी केवल देख सकते हैं।"
+            if state.lang == "hi"
+            else "Waiting for Admin re-approval. You can view records but not change them."
+        )
+        body = ft.Column([card([ft.Text(note, size=13, color=AMBER)]), body], expand=True)
+    _mount_screen(state, appbar, body, navbar=navbar)
 
 
 async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None:
@@ -137,6 +167,14 @@ async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None
     prop_f = text_field(t("property_name", lang) + " *", value=str(owner.get("property_name", "")))
     addr_f = text_field(t("property_addr", lang), value=str(owner.get("property_address", "")), multiline=True)
     phone_f = int_field(t("mobile", lang) + " *", value=str(owner.get("phone", "")), max_length=10)
+    lang_dd = ft.Dropdown(
+        label="Language / भाषा",
+        value=str(owner.get("preferred_language") or lang or "en"),
+        options=[
+            ft.DropdownOption(key="en", text="English"),
+            ft.DropdownOption(key="hi", text="हिन्दी (Hindi)"),
+        ],
+    )
     save_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF")
     body = scroll_col([])
 
@@ -157,21 +195,32 @@ async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None
     async def save_settings(e: ft.ControlEvent) -> None:
         if not await v.validate_and_scroll():
             return
+        clean_name = (name_f.value or "").strip()
+        clean_prop = (prop_f.value or "").strip()
+        clean_addr = (addr_f.value or "").strip()
         p = normalize_phone(phone_f.value or "")
+        new_lang = "hi" if lang_dd.value == "hi" else "en"
+        identity_changed = clean_name != str(owner.get("full_name", "")) or p != str(owner.get("phone", ""))
         try:
             await state.api.update(
                 "owners",
                 state.access_token,
                 {"id": f"eq.{owner['id']}"},
                 {
-                    "full_name": name_f.value.strip(),
-                    "property_name": prop_f.value.strip(),
-                    "property_address": (addr_f.value or "").strip(),
+                    "full_name": clean_name,
+                    "property_name": clean_prop,
+                    "property_address": clean_addr,
                     "phone": p,
-                    "approval_status": "pending",
+                    "preferred_language": new_lang,
                 },
             )
-            show_snack(state, "Profile updated and sent for Admin re-approval.")
+            state.lang = new_lang
+            await state.prefs.set("ks_lang", new_lang)
+            state.extra.pop("owner_cache", None)
+            if identity_changed:
+                show_snack(state, "Profile updated and sent for Admin re-approval.")
+            else:
+                show_snack(state, "Settings saved!" if new_lang == "en" else "सेटिंग्स सेव हो गईं!")
             state.extra.pop("owner_subview", None)
             await render_owner_screen(state)
         except Exception as exc:
@@ -186,11 +235,12 @@ async def _render_owner_settings(state: AppState, owner: Dict[str, Any]) -> None
     c = card(
         [
             ft.Text("Owner Profile Settings", size=18, weight=ft.FontWeight.BOLD, color=NAVY),
-            ft.Text("Note: Updating profile requires Admin re-approval.", size=12, color=AMBER),
+            ft.Text("Note: Changing your name or phone needs Admin re-approval. Until then records are view-only.", size=12, color=AMBER),
             name_f,
             prop_f,
             addr_f,
             phone_f,
+            lang_dd,
             save_btn,
         ]
     )
@@ -207,10 +257,18 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
     login_pwd_f = text_field("Login Password (Optional, min 8 chars)", password=True)
     home_f = text_field(t("hometown", lang) + " *")
     last_f = text_field(t("last_location", lang) + " *")
-    aadhaar_f = int_field(t("aadhaar", lang) + " *", max_length=12)
+    primary_id_dd = ft.Dropdown(
+        label=t("primary_id_type", lang),
+        value="aadhaar",
+        options=[ft.DropdownOption(key=c, text=id_type_label(c)) for c in APPROVED_PRIMARY_ID_TYPES],
+        expand=True,
+    )
+    primary_id_f = text_field(t("primary_id_number", lang), hint="12 digits for Aadhaar or ID")
     aadhaar_doc = PickedDoc()
     aadhaar_lbl = ft.Text("Optional JPG/PDF <= 2 MB" if lang == "en" else "वैकल्पिक JPG/PDF <= 2 MB", size=12, color=MUTED)
-    aadhaar_box = file_upload_box(state, "Upload Aadhaar (Optional)", aadhaar_doc, aadhaar_lbl)
+    aadhaar_box = file_upload_box(state, t("primary_id_upload", lang) + " (Optional)", aadhaar_doc, aadhaar_lbl)
+    consent_cb = ft.Checkbox(label=t("privacy_consent_label", lang), value=True)
+    idem_key = uuid.uuid4().hex
     em_name_f = text_field(t("em_name", lang) + " *")
     em_rel_f = text_field(t("em_rel", lang))
     em_phone_f = int_field(t("em_phone", lang) + " *", max_length=10)
@@ -242,9 +300,13 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
                 value="aadhaar",
                 options=[
                     ft.DropdownOption(key="aadhaar", text="Aadhaar"),
-                    ft.DropdownOption(key="pan", text="PAN Card"),
                     ft.DropdownOption(key="voter_id", text="Voter ID"),
+                    ft.DropdownOption(key="pan", text="PAN Card"),
+                    ft.DropdownOption(key="driving_license", text="Driving License"),
+                    ft.DropdownOption(key="passport", text="Passport"),
+                    ft.DropdownOption(key="ration_card", text="Ration Card"),
                     ft.DropdownOption(key="school_id", text="School/College ID"),
+                    ft.DropdownOption(key="other", text="Other Govt ID"),
                 ],
                 expand=True,
             )
@@ -280,6 +342,13 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
     save_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
     body = scroll_col([])
 
+    def _valid_primary_id() -> bool:
+        try:
+            validate_primary_id(str(primary_id_dd.value or "aadhaar"), primary_id_f.value or "")
+            return True
+        except ValueError:
+            return False
+
     def get_rules() -> List[FieldRule]:
         rules = [
             FieldRule("at_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter tenant full name.", "किरायेदार का नाम लिखें।"),
@@ -288,12 +357,13 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             FieldRule("at_lpwd", login_pwd_f, lambda: not (login_email_f.value or "").strip() and not (login_pwd_f.value or "") or (bool((login_email_f.value or "").strip()) and len(login_pwd_f.value or "") >= 8), "Login password must be at least 8 characters with Email ID.", "लॉग इन के लिए ईमेल और कम से कम 8 अक्षर का पासवर्ड डालें।"),
             FieldRule("at_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter hometown.", "गृहनगर लिखें।"),
             FieldRule("at_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter previous address.", "पिछला पता लिखें।"),
-            FieldRule("at_aadhaar", aadhaar_f, lambda: len("".join(c for c in (aadhaar_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar number.", "12 अंकों का आधार नंबर डालें।"),
+            FieldRule("at_aadhaar", primary_id_f, _valid_primary_id, "Enter valid ID (12 digits for Aadhaar, or 4+ chars).", "सही पहचान पत्र नंबर डालें (आधार 12 अंक, या 4+ अक्षर)।"),
             FieldRule("at_em_name", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन संपर्क नाम लिखें।"),
             FieldRule("at_em_phone", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency mobile number.", "आपातकालीन 10 अंकों का नंबर डालें।"),
             FieldRule("at_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent (0 or more).", "मासिक किराया दर्ज करें।"),
             FieldRule("at_due", due_f, lambda: (due_f.value or "").strip().isdigit() and 1 <= int((due_f.value or "").strip()) <= 28, "Due day must be between 1 and 28.", "किराया तारीख 1 से 28 के बीच रखें।"),
             FieldRule("at_count", count_f, lambda: (count_f.value or "").strip().isdigit() and len(cores_slots) == min(20, max(0, int((count_f.value or "").strip()))), "Enter number of people living with tenant (0 or more).", "साथ रहने वालों की संख्या डालें (0 या अधिक)।"),
+            FieldRule("at_consent", consent_cb, lambda: bool(consent_cb.value), "Accept Privacy & Data Consent notice.", "गोपनीयता सहमति स्वीकार करें।"),
         ]
         for idx, slot in enumerate(cores_slots):
             rules.extend(
@@ -308,13 +378,13 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
 
     v = FormValidator(state, body, save_btn, GREEN, get_rules)
     v_ref["v"] = v
-    v.bind(name_f, phone_f, login_email_f, login_pwd_f, home_f, last_f, aadhaar_f, em_name_f, em_phone_f, rent_f, due_f, count_f)
+    v.bind(name_f, phone_f, login_email_f, login_pwd_f, home_f, last_f, primary_id_dd, primary_id_f, em_name_f, em_phone_f, rent_f, due_f, count_f, consent_cb)
     v.refresh(update_page=False)
 
     async def save_tenant(e: ft.ControlEvent) -> None:
         if not await v.validate_and_scroll():
             return
-        aad = "".join(c for c in (aadhaar_f.value or "") if c.isdigit())
+        clean_id_type, clean_id_num = validate_primary_id(str(primary_id_dd.value or "aadhaar"), primary_id_f.value or "")
         em_p = normalize_phone(em_phone_f.value or "")
         t_phone = normalize_phone(phone_f.value or "") if (phone_f.value or "").strip() else None
         t_email = (login_email_f.value or "").strip().lower()
@@ -331,59 +401,66 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
 
         busy.visible = True
         state.page.update()
+        staged_paths: List[str] = []
+        committed = False
         try:
-            tenant = await state.api.insert(
-                "tenants",
-                state.access_token,
-                {
-                    "owner_id": owner["id"],
-                    "is_literate": False,
-                    "created_by_owner": True,
-                    "full_name": name_f.value.strip(),
-                    "room_number": (room_f.value or "").strip(),
-                    "phone": t_phone,
-                    "hometown": home_f.value.strip(),
-                    "last_location": last_f.value.strip(),
-                    "aadhaar_number": aad,
-                    "emergency_contact_name": em_name_f.value.strip(),
-                    "emergency_contact_relation": (em_rel_f.value or "").strip(),
-                    "emergency_contact_phone": em_p,
-                    "monthly_rent": rent_val,
-                    "rent_due_day": due_val,
-                    "approval_status": "approved",
-                    "approved_by": owner["id"],
-                    "move_in_date": today_ist_iso(),
-                },
-            )
-            tid = tenant["id"]
+            stage_prefix = f"staging/{state.user_id}/{idem_key}"
+            ap: Optional[str] = None
             if aadhaar_doc.data:
-                ap = await state.api.upload_file(f"{tid}/aadhaar_{uuid.uuid4().hex[:8]}.{aadhaar_doc.ext}", state.access_token, aadhaar_doc.data, aadhaar_doc.content_type)
-                await state.api.update("tenants", state.access_token, {"id": f"eq.{tid}"}, {"aadhaar_doc_path": ap})
-            for slot in cores_slots:
-                mp = await state.api.upload_file(f"{tid}/member_{uuid.uuid4().hex[:8]}.{slot['doc'].ext}", state.access_token, slot["doc"].data, slot["doc"].content_type)
+                ap = await state.api.upload_file(f"{stage_prefix}/primary_{uuid.uuid4().hex[:8]}.{aadhaar_doc.ext}", state.access_token, aadhaar_doc.data, aadhaar_doc.content_type)
+                staged_paths.append(ap)
+            staged_members: List[Dict[str, Any]] = []
+            for idx, slot in enumerate(cores_slots):
+                mp = await state.api.upload_file(f"{stage_prefix}/member_{idx}_{uuid.uuid4().hex[:8]}.{slot['doc'].ext}", state.access_token, slot["doc"].data, slot["doc"].content_type)
+                staged_paths.append(mp)
                 age_val = int(slot["age"].value.strip()) if (slot["age"].value or "").strip() else None
-                await state.api.insert(
-                    "household_members",
-                    state.access_token,
+                staged_members.append(
                     {
-                        "tenant_id": tid,
                         "full_name": slot["name"].value.strip(),
                         "relation": slot["rel"].value.strip(),
                         "age": age_val,
                         "id_type": slot["id_type"].value,
                         "id_number": slot["id_num"].value.strip(),
                         "id_doc_path": mp,
-                        "status": "approved",
-                        "requested_by": owner["id"],
-                        "reviewed_by": owner["id"],
-                    },
+                    }
                 )
+            tenant = await state.api.rpc(
+                "owner_create_tenant_atomic",
+                state.access_token,
+                {
+                    "p_is_literate": False,
+                    "p_created_by_owner": True,
+                    "p_full_name": name_f.value.strip(),
+                    "p_room_number": (room_f.value or "").strip(),
+                    "p_phone": t_phone,
+                    "p_hometown": home_f.value.strip(),
+                    "p_last_location": last_f.value.strip(),
+                    "p_primary_id_type": clean_id_type,
+                    "p_primary_id_number": clean_id_num,
+                    "p_primary_id_doc_path": ap,
+                    "p_emergency_contact_name": em_name_f.value.strip(),
+                    "p_emergency_contact_relation": (em_rel_f.value or "").strip(),
+                    "p_emergency_contact_phone": em_p,
+                    "p_monthly_rent": rent_val,
+                    "p_rent_due_day": due_val,
+                    "p_move_in_date": today_ist_iso(),
+                    "p_co_residents": staged_members,
+                    "p_consent_accepted": True,
+                    "p_privacy_notice_version": PRIVACY_NOTICE_VERSION,
+                    "p_idempotency_key": idem_key,
+                },
+            )
+            committed = True
+            tid = tenant["id"]
             if t_email and t_pwd:
                 await state.api.invoke("auth-pin", {"action": "owner_provision_tenant_email_login", "tenant_id": tid, "email": t_email, "password": t_pwd}, state.access_token)
+            state.extra.pop("owner_cache", None)
             show_snack(state, "Tenant saved!")
             state.extra.pop("owner_subview", None)
             await render_owner_screen(state)
         except Exception as exc:
+            if not committed and staged_paths:
+                await state.api.delete_files(staged_paths, state.access_token)
             busy.visible = False
             state.page.update()
             show_api_error(state, exc)
@@ -403,7 +480,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             login_pwd_f,
             home_f,
             last_f,
-            aadhaar_f,
+            primary_id_dd,
+            primary_id_f,
             aadhaar_box,
             em_name_f,
             em_rel_f,
@@ -412,6 +490,8 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
             due_f,
             count_f,
             cores_col,
+            consent_cb,
+            ft.TextButton(content=ft.Text(t("privacy_policy", lang), size=12, color=BLUE), on_click=lambda _: show_privacy_dialog(state)),
             busy,
             save_btn,
         ]
@@ -423,7 +503,7 @@ async def _render_add_tenant(state: AppState, owner: Dict[str, Any]) -> None:
 async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_id: str) -> None:
     lang = state.lang
     tenant = await state.api.select("tenants", state.access_token, {"id": f"eq.{tenant_id}"}, single=True)
-    if not tenant or tenant.get("lifecycle_status") == "deleted":
+    if not tenant or tenant.get("lifecycle_status") in ("deleted", "purged"):
         state.extra.pop("owner_subview", None)
         await render_owner_screen(state)
         return
@@ -458,10 +538,13 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
     body = scroll_col([], spacing=10)
     controls: List[ft.Control] = []
 
-    # Summary & Docs
+    # Summary & Docs (approved owner always sees FULL primary ID + doc directly, no masking/reveal step)
+    p_type = str(tenant.get("primary_id_type") or "aadhaar")
+    p_num = str(tenant.get("primary_id_number") or tenant.get("aadhaar_number") or "-")
+    p_doc = tenant.get("primary_id_doc_path") or tenant.get("aadhaar_doc_path")
     doc_btns: List[ft.Control] = []
-    if tenant.get("aadhaar_doc_path"):
-        doc_btns.append(ft.OutlinedButton(content="Aadhaar Doc", on_click=lambda _: state.page.run_task(open_doc_url, state, tenant["aadhaar_doc_path"])))
+    if p_doc:
+        doc_btns.append(ft.OutlinedButton(content=f"{id_type_label(p_type)} Doc", on_click=lambda _e, dp=p_doc: state.page.run_task(open_doc_url, state, dp)))
     if tenant.get("secondary_id_doc_path"):
         doc_btns.append(ft.OutlinedButton(content="Secondary ID", on_click=lambda _: state.page.run_task(open_doc_url, state, tenant["secondary_id_doc_path"])))
     if tenant.get("phone"):
@@ -483,7 +566,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                 ft.Text(f"{t('room_number', lang)}: {tenant.get('room_number') or '-'} • Rent: {rent_str}", size=14, weight=ft.FontWeight.W_600),
                 ft.Text(ledger_line, size=12, color=NAVY),
                 ft.Text(f"{t('hometown', lang)}: {tenant.get('hometown', '-')} • Prev: {tenant.get('last_location', '-')}", size=13),
-                ft.Text(f"Aadhaar: {tenant.get('aadhaar_number', '-')}", size=13),
+                ft.Text(f"{id_type_label(p_type)}: {p_num}", size=13, weight=ft.FontWeight.W_600),
                 ft.Text(f"Emergency: {tenant.get('emergency_contact_name', '-')} ({tenant.get('emergency_contact_phone', '-')})", size=13),
                 wrap_row(doc_btns) if doc_btns else ft.Container(height=0),
             ]
@@ -495,7 +578,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         rent_f = int_field(t("monthly_rent", lang) + " *", value=str(int(eff_rent)))
         r_eff = text_field(t("effective_from", lang), value=today_ist_iso(), hint="YYYY-MM-DD")
         r_reason = text_field("Rent Reason (Optional)")
-        rent_btn = ft.FilledButton(content="Update Rent", bgcolor=BLUE, color="#FFFFFF")
+        rent_btn = ft.FilledButton(data="write", content="Update Rent", bgcolor=BLUE, color="#FFFFFF")
         rent_v = FormValidator(
             state,
             body,
@@ -545,7 +628,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         # Provision Optional Email + Password Login
         p_email = text_field("Tenant Login Email *", value=str(tenant.get("email") or ""), keyboard_type=ft.KeyboardType.EMAIL)
         p_pwd = text_field("Password (min 8 chars) *", password=True)
-        login_btn = ft.FilledButton(content="Save Email Login", bgcolor=NAVY, color="#FFFFFF")
+        login_btn = ft.FilledButton(data="write", content="Save Email Login", bgcolor=NAVY, color="#FFFFFF")
         login_v = FormValidator(
             state,
             body,
@@ -598,7 +681,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         pm_ss_box = file_upload_box(state, t("pick_ss", lang), pm_doc, pm_lbl, pm_v_ref)
         pm_note = text_field(t("note", lang))
         pm_txn_box = ft.Column([pm_txn, pm_ss_box], visible=False, spacing=8)
-        pay_btn = ft.FilledButton(content="Record Already-Made Payment" if lang == "en" else "भुगतान दर्ज करें", bgcolor=GREEN, color="#FFFFFF")
+        pay_btn = ft.FilledButton(data="write", content="Record Already-Made Payment" if lang == "en" else "भुगतान दर्ज करें", bgcolor=GREEN, color="#FFFFFF")
 
         def pay_rules() -> List[FieldRule]:
             rules = [
@@ -702,8 +785,8 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                         vr_f,
                         wrap_row(
                             [
-                                ft.OutlinedButton(content=t("set_vacate", lang), on_click=do_set_vac),
-                                ft.FilledButton(
+                                ft.OutlinedButton(data="write", content=t("set_vacate", lang), on_click=do_set_vac),
+                                ft.FilledButton(data="write", 
                                     content=t("confirm_vacated", lang),
                                     bgcolor=AMBER,
                                     color="#FFFFFF",
@@ -733,7 +816,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             state,
             mutate,
             lambda: state.api.invoke("auth-pin", {"action": "owner_delete_tenant", "tenant_id": tenant_id}, state.access_token),
-            "Tenant deleted! Syncing in background...",
+            "Tenant deleted!",
         )
 
     controls.append(
@@ -741,7 +824,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
             [
                 ft.Text(t("delete_tenant", lang), weight=ft.FontWeight.BOLD, color=RED),
                 ft.Text(t("delete_warning", lang), size=12, color=MUTED),
-                ft.FilledButton(
+                ft.FilledButton(data="write", 
                     content=t("delete_tenant", lang),
                     bgcolor=RED,
                     color="#FFFFFF",
@@ -753,10 +836,15 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
         )
     )
 
-    # Co-residents & Payments summary
+    # Co-residents & Payments summary (full unmasked IDs + doc links for approved owner)
     mem_ctrls: List[ft.Control] = [ft.Text(f"People living with tenant ({len(members)})", weight=ft.FontWeight.BOLD)]
     for m in members:
-        mem_ctrls.append(ft.Text(f"• {m['full_name']} ({m.get('relation', '')}) — {id_type_label(m.get('id_type', ''))}: {m.get('id_number', '')} [{m.get('status')}]", size=13))
+        mem_row: List[ft.Control] = [
+            ft.Text(f"• {m['full_name']} ({m.get('relation', '')}) — {id_type_label(m.get('id_type', ''))}: {m.get('id_number', '')} [{m.get('status')}]", size=13),
+        ]
+        if m.get("id_doc_path"):
+            mem_row.append(ft.OutlinedButton(content="Open ID Doc", on_click=lambda _e, dp=m["id_doc_path"]: state.page.run_task(open_doc_url, state, dp)))
+        mem_ctrls.append(wrap_row(mem_row))
     controls.append(card(mem_ctrls))
 
     pay_ctrls: List[ft.Control] = [ft.Text(f"Payments ({len(payments)})", weight=ft.FontWeight.BOLD)]
@@ -783,8 +871,8 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                         show_api_error(state, exc)
                 show_reason_dialog(state, t("reject", lang), t("reason_required", lang), t("reject", lang), _send, danger=True)
 
-            p_btns.append(ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=_app_p))
-            p_btns.append(ft.OutlinedButton(content=t("reject", lang), on_click=_rej_p))
+            p_btns.append(ft.FilledButton(data="write", content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=_app_p))
+            p_btns.append(ft.OutlinedButton(data="write", content=t("reject", lang), on_click=_rej_p))
         elif not is_vacated and p.get("approval_status") == "approved":
             def _rev_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
                 async def _send(rs: str) -> None:
@@ -796,7 +884,7 @@ async def _render_tenant_detail(state: AppState, owner: Dict[str, Any], tenant_i
                         show_api_error(state, exc)
                 show_reason_dialog(state, t("reverse_payment", lang), t("reason_required", lang), t("reverse_payment", lang), _send, danger=False)
 
-            p_btns.append(ft.OutlinedButton(content=t("reverse_payment", lang), on_click=_rev_p))
+            p_btns.append(ft.OutlinedButton(data="write", content=t("reverse_payment", lang), on_click=_rev_p))
         pay_ctrls.append(
             ft.Column(
                 [
@@ -836,7 +924,9 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         await _render_owner_settings(state, owner)
         return
 
-    if owner.get("approval_status") != "approved":
+    read_only = _is_read_only(owner)
+    state.extra["owner_read_only"] = read_only
+    if owner.get("approval_status") != "approved" and not read_only:
         c = card(
             [
                 wrap_row([ft.Text(owner["property_name"], size=18, weight=ft.FontWeight.BOLD, color=NAVY), status_badge(owner.get("approval_status", "pending"))]),
@@ -848,7 +938,7 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         mount_screen(state, make_appbar(state, t("app_name", lang)), ft.ListView(expand=True, controls=[c]))
         return
 
-    if sub == "add_tenant":
+    if sub == "add_tenant" and not read_only:
         await _render_add_tenant(state, owner)
         return
     if isinstance(sub, tuple) and sub[0] == "tenant_detail":
@@ -901,21 +991,22 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         hero_items: List[ft.Control] = [
             wrap_row(
                 [
-                    ft.Text(f"{owner['property_name']} ({owner['owner_code']})", size=16, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                    ft.TextButton(content=ft.Text("Settings", color="#B9D1EE"), on_click=lambda _: state.extra.update({"owner_subview": "settings"}) or state.page.run_task(render_owner_screen, state)),
+                    ft.Text(f"{owner['property_name']} ({owner['owner_code']})", size=16, weight=ft.FontWeight.BOLD, color=NAVY),
+                    ft.TextButton(content=ft.Text("Settings", color=BLUE), on_click=lambda _: state.extra.update({"owner_subview": "settings"}) or state.page.run_task(render_owner_screen, state)),
                 ]
             ),
-            ft.Text(f"Active: {int(totals.get('active_tenants') or len(active_tenants))} • Collected ({month}): ₹{format_inr(total_collected)} / ₹{format_inr(total_expected)}", size=13, color="#DCE8FA"),
-            ft.Text(f"Due: ₹{format_inr(total_out_amt)}  •  As of {as_of_str} IST", size=11, color="#B9D1EE"),
+            ft.Text(f"₹{format_inr(total_collected)}", size=28, weight=ft.FontWeight.BOLD, color=GREEN),
+            ft.Text(f"Active: {int(totals.get('active_tenants') or len(active_tenants))} • Collected ({month}): ₹{format_inr(total_collected)} / ₹{format_inr(total_expected)}", size=13, color=NAVY),
+            ft.Text(f"Due: ₹{format_inr(total_out_amt)}  •  As of {as_of_str} IST", size=11, color=MUTED),
         ]
         if total_pend_amt > 0:
             hero_items.append(
                 ft.TextButton(
-                    content=ft.Text(f"{t('pending_approval_amt', lang)}: ₹{format_inr(total_pend_amt)} →", color="#FDE68A", weight=ft.FontWeight.BOLD),
+                    content=ft.Text(f"{t('pending_approval_amt', lang)}: ₹{format_inr(total_pend_amt)} →", color=AMBER, weight=ft.FontWeight.BOLD),
                     on_click=lambda _: setattr(state, "owner_tab", 1) or state.page.run_task(render_owner_screen, state),
                 )
             )
-        controls.append(card(hero_items, bgcolor=NAVY, border_color=NAVY))
+        controls.append(card(hero_items, bgcolor="#EEF4FF", border_color="#C7DAFE"))
 
         vacate_alerts = [it for it in active_tenants if it.get("vacate_date")]
         if vacate_alerts:
@@ -932,7 +1023,7 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                     wrap_row(
                         [
                             ft.Text(f"{vt['full_name']} ({vt.get('room_number') or vt['tenant_code']}): {vt['vacate_date']}", size=13),
-                            ft.FilledButton(content=t("confirm_vacated", lang), bgcolor=RED, color="#FFFFFF", on_click=confirm_vac),
+                            ft.FilledButton(data="write", content=t("confirm_vacated", lang), bgcolor=RED, color="#FFFFFF", on_click=confirm_vac),
                         ]
                     )
                 )
@@ -1007,7 +1098,7 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
         controls.append(
             wrap_row(
                 [
-                    ft.FilledButton(
+                    ft.FilledButton(data="write", 
                         content=t("add_tenant", lang),
                         bgcolor=GREEN,
                         color="#FFFFFF",
@@ -1031,8 +1122,33 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                     for row in c["active_tenants"]:
                         if row["id"] == tid:
                             row["approval_status"] = "approved" if dec == "approve" else "rejected"
-                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
-            controls.append(card([ft.Text(f"Tenant: {x['full_name']} ({x.get('room_number','-')})", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=x["id"]: rev_t(e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=x["id"]: rev_t(e, i, "reject"))])]))
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""}), "Tenant review saved!")
+
+            pt_type = str(x.get("primary_id_type") or "aadhaar")
+            pt_num = str(x.get("primary_id_number") or x.get("aadhaar_number") or "-")
+            pt_doc = x.get("primary_id_doc_path") or x.get("aadhaar_doc_path")
+            pt_btns: List[ft.Control] = [
+                ft.FilledButton(data="write", content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=x["id"]: rev_t(e, i, "approve")),
+                ft.OutlinedButton(data="write", content=t("reject", lang), on_click=lambda e, i=x["id"]: rev_t(e, i, "reject")),
+            ]
+            if pt_doc:
+                pt_btns.append(ft.OutlinedButton(content="Open ID Doc", on_click=lambda _e, dp=pt_doc: state.page.run_task(open_doc_url, state, dp)))
+            pt_btns.append(
+                ft.OutlinedButton(
+                    content="Open",
+                    on_click=lambda _e, i=x["id"]: state.extra.update({"owner_subview": ("tenant_detail", i)}) or state.page.run_task(render_owner_screen, state),
+                )
+            )
+            controls.append(
+                card(
+                    [
+                        ft.Text(f"Tenant: {x['full_name']} ({x.get('room_number','-')})", weight=ft.FontWeight.BOLD),
+                        ft.Text(f"{t('hometown', lang)}: {x.get('hometown','-')} • Prev: {x.get('last_location','-')}", size=12, color=MUTED),
+                        ft.Text(f"{id_type_label(pt_type)}: {pt_num}", size=13, weight=ft.FontWeight.W_600),
+                        wrap_row(pt_btns),
+                    ]
+                )
+            )
 
         for m in pend_m:
             tname = t_map.get(m["tenant_id"], {}).get("full_name", "-")
@@ -1043,8 +1159,31 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                             if dec == "approve" and row.get("status") == "pending_remove":
                                 row["is_active"] = False
                             row["status"] = "approved" if dec == "approve" else "rejected"
-                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_note": ""}), "Updated! Syncing...")
-            controls.append(card([ft.Text(f"Co-Resident ({m['status']}): {m['full_name']} for {tname}", weight=ft.FontWeight.BOLD), wrap_row([ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=m["id"]: rev_m(e, i, "approve")), ft.OutlinedButton(content=t("reject", lang), on_click=lambda e, i=m["id"]: rev_m(e, i, "reject"))])]))
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_note": ""}), "Co-resident review saved!")
+
+            pm_btns: List[ft.Control] = [
+                ft.FilledButton(data="write", content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=lambda e, i=m["id"]: rev_m(e, i, "approve")),
+                ft.OutlinedButton(data="write", content=t("reject", lang), on_click=lambda e, i=m["id"]: rev_m(e, i, "reject")),
+            ]
+            if m.get("id_doc_path"):
+                pm_btns.append(ft.OutlinedButton(content="Open ID Doc", on_click=lambda _e, dp=m["id_doc_path"]: state.page.run_task(open_doc_url, state, dp)))
+            pm_lines: List[ft.Control] = [
+                ft.Text(f"Co-Resident ({m['status']}): {m['full_name']} ({m.get('relation','')}) for {tname}", weight=ft.FontWeight.BOLD),
+                ft.Text(f"{id_type_label(m.get('id_type', ''))}: {m.get('id_number', '-')}", size=13, weight=ft.FontWeight.W_600),
+            ]
+            payload = m.get("pending_payload")
+            if m.get("status") == "pending_edit" and isinstance(payload, dict):
+                pm_lines.append(
+                    ft.Text(
+                        f"Proposed Edit: {payload.get('full_name', m['full_name'])} — {id_type_label(payload.get('id_type', m.get('id_type','')))}: {payload.get('id_number', m.get('id_number',''))}",
+                        size=12,
+                        color=AMBER,
+                    )
+                )
+                if payload.get("id_doc_path"):
+                    pm_btns.append(ft.OutlinedButton(content="Proposed ID Doc", on_click=lambda _e, dp=payload["id_doc_path"]: state.page.run_task(open_doc_url, state, dp)))
+            pm_lines.append(wrap_row(pm_btns))
+            controls.append(card(pm_lines))
 
         for p in pend_c:
             tname = t_map.get(p["tenant_id"], {}).get("full_name", "-")
@@ -1053,7 +1192,7 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                     for row in c["payments"]:
                         if row["id"] == pid:
                             row["approval_status"] = "approved"
-                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""}), "Payment approved! Syncing...")
+                _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""}), "Payment approved!")
 
             def rej_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
                 def on_reason(rs: str) -> None:
@@ -1062,12 +1201,12 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                             if row["id"] == pid:
                                 row["approval_status"] = "rejected"
                                 row["review_note"] = rs
-                    _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs}), "Payment rejected! Syncing...")
+                    _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs}), "Payment rejected!")
                 show_reason_dialog(state, t("reject", lang), t("reason_required", lang), t("reject", lang), on_reason, danger=True)
 
             p_btns: List[ft.Control] = [
-                ft.FilledButton(content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=app_p),
-                ft.OutlinedButton(content=t("reject", lang), on_click=rej_p),
+                ft.FilledButton(data="write", content=t("approve", lang), bgcolor=GREEN, color="#FFFFFF", on_click=app_p),
+                ft.OutlinedButton(data="write", content=t("reject", lang), on_click=rej_p),
                 ft.OutlinedButton(content=t("view_receipt", lang), on_click=lambda _e, pay=p: state.page.run_task(show_receipt_dialog, state, pay)),
             ]
             p_sub = f"{payment_method_label(p.get('payment_method', 'cash'), lang)} • {p['billing_month']}"
@@ -1131,9 +1270,9 @@ async def render_owner_screen(state: AppState, from_bg: bool = False) -> None:
                                 if row["id"] == pid:
                                     row["approval_status"] = "reversed"
                                     row["reversal_reason"] = rs
-                        _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_reverse_payment", state.access_token, {"p_payment_id": pid, "p_reason": rs}), "Payment reversed! Syncing...")
+                        _run_optimistic_owner(state, mutate, lambda: state.api.rpc("owner_reverse_payment", state.access_token, {"p_payment_id": pid, "p_reason": rs}), "Payment reversed!")
                     show_reason_dialog(state, t("reverse_payment", lang), t("reason_required", lang), t("reverse_payment", lang), on_rs, danger=False)
-                btns.append(ft.OutlinedButton(content=t("reverse_payment", lang), on_click=rev_row))
+                btns.append(ft.OutlinedButton(data="write", content=t("reverse_payment", lang), on_click=rev_row))
             controls.append(
                 card(
                     [

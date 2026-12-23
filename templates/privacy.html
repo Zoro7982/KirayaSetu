@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">{{ t('privacy_notice_title') }}</h1>
+    <p class="page-subtitle">
+      {% if lang == 'hi' %}
+        संस्करण v1 &bull; भारत के डिजिटल व्यक्तिगत डेटा संरक्षण सिद्धांतों के अनुरूप किरायेदारी सत्यापन व किराया प्रबंधन हेतु।
+      {% else %}
+        Version v1 &bull; Data collection, document handling, access control, and scheduled retention policy for KirayaSetu.
+      {% endif %}
+    </p>
+  </div>
+  <a href="{{ '/' if user else '/login' }}" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+</div>
+
+<section class="card" style="max-width:780px;margin:0 auto;" aria-label="{{ t('privacy_notice_title') }}">
+  {% if lang == 'hi' %}
+  <h2 class="section-h2">1. हम कौन-सा डेटा एकत्र करते हैं</h2>
+  <ul>
+    <li><strong>खाता व संपर्क जानकारी:</strong> नाम, ईमेल पता, मोबाइल नंबर, मूल निवास, पिछला पता और आपातकालीन संपर्क विवरण।</li>
+    <li><strong>पहचान प्रमाण (KYC):</strong> आपके द्वारा चुना गया कोई भी मान्य पहचान पत्र (जैसे आधार, वोटर आईडी, पैन, ड्राइविंग लाइसेंस, पासपोर्ट या राशन कार्ड — बिना मास्क किए आधार की अनिवार्यता के) और अपलोड किया गया दस्तावेज़ (JPG/PDF अधिकतम 2 MB, फोटो से EXIF/लोकेशन मेटाडेटा हटाया जाता है)।</li>
+    <li><strong>किराया व भुगतान रिकॉर्ड:</strong> मासिक किराया इतिहास, देय बकाया व भुगतान प्रमाण/रसीदें।</li>
+  </ul>
+  <h2 class="section-h2" style="margin-top:16px;">2. डेटा कौन देख सकता है</h2>
+  <ul>
+    <li>आपका डेटा केवल आपके <strong>सत्यापित और एडमिन द्वारा मंज़ूर मकान मालिक</strong> (जिनके पास आपका कमरा/प्रोफ़ाइल पंजीकृत है) और सिस्टम एडमिन सहायता के लिए देख सकते हैं। किसी अन्य मकान मालिक या किरायेदार को आपकी जानकारी नहीं दिखती।</li>
+    <li>सामान्य सूचियों में पहचान संख्याएँ (ID numbers) छिपाई जाती हैं और केवल अधिकृत विवरण / मंज़ूरी समीक्षा स्क्रीन पर ही दिखाई जाती हैं।</li>
+  </ul>
+  <h2 class="section-h2" style="margin-top:16px;">3. डेटा संरक्षण व स्वतः हटाने (Retention &amp; Scheduled Purge) नियम</h2>
+  <ul>
+    <li><strong>कमरा खाली करने के बाद:</strong> मालिक के रिकॉर्ड व कानूनी लेखा हेतु डेटा अधिकतम <strong>6 महीने</strong> सुरक्षित रहता है, जिसके बाद स्वचालित शेड्यूल्ड जॉब इसे और अपलोड दस्तावेज़ों को स्थायी रूप से हटा देती है।</li>
+    <li><strong>हटाए गए किरायेदार:</strong> गलती से हटने पर पुनर्स्थापना हेतु केवल <strong>14 दिन (2 सप्ताह)</strong> तक एडमिन रीस्टोर बैकअप रहता है; 14 दिन पूरे होने पर डेटा व दस्तावेज़ स्थायी रूप से मिटा दिए जाते हैं।</li>
+    <li><strong>अस्वीकृत / लंबित प्रोफ़ाइल:</strong> मंज़ूरी से पहले किरायेदार अपनी प्रोफ़ाइल व दस्तावेज़ स्वयं तुरंत हटा सकते हैं।</li>
+  </ul>
+  {% else %}
+  <h2 class="section-h2">1. What Data We Collect</h2>
+  <ul>
+    <li><strong>Profile &amp; Contact Information:</strong> Full name, email address, phone number, hometown, previous address, and emergency contact details.</li>
+    <li><strong>Approved Identity Proof (KYC):</strong> Any approved ID chosen by you (Aadhaar, Voter ID, PAN, Driving License, Passport, or Ration Card) and uploaded JPG/PDF document (max 2 MB, with EXIF/camera location metadata stripped automatically).</li>
+    <li><strong>Tenancy &amp; Payment Records:</strong> Co-resident records, monthly rent terms, dues ledger, and payment confirmations.</li>
+  </ul>
+  <h2 class="section-h2" style="margin-top:16px;">2. Who Can Access Your Records</h2>
+  <ul>
+    <li>Only the <strong>Admin-approved, active Property Owner</strong> assigned to your tenancy and authorized Admins can review your KYC profile and uploaded documents. Other property owners and other tenants cannot access your records or documents.</li>
+    <li>ID numbers are masked across routine dashboards and search lists, and full document/ID details are visible only on authorized owner/detail views.</li>
+  </ul>
+  <h2 class="section-h2" style="margin-top:16px;">3. Data Retention &amp; Automatic Scheduled Purge</h2>
+  <ul>
+    <li><strong>Vacated Tenancies:</strong> Records are retained in Old Tenants for <strong>6 months</strong> after confirmed departure, then permanently deleted (along with storage files and orphaned login references) by our daily scheduled purge job.</li>
+    <li><strong>Deleted Tenancies:</strong> Soft-deleted tenants are held for <strong>14 days (2 weeks)</strong> for accidental deletion recovery by Admin, then permanently purged after expiry.</li>
+    <li><strong>Before Approval:</strong> Tenants with unapproved or rejected profiles can immediately delete their own account and documents from the onboarding screen.</li>
+  </ul>
+  {% endif %}
+</section>
+
+{% endblock %}

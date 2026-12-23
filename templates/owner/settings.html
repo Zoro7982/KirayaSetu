@@ -1,57 +1,67 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card">
-  <div class="row-between" style="margin-bottom:10px;">
-    <h2 class="card-title" style="margin:0;">{{ 'मालिक प्रोफ़ाइल और सेटिंग्स' if lang == 'hi' else 'Owner Profile & Settings' }}</h2>
-    <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">{{ 'मालिक प्रोफ़ाइल और सेटिंग्स' if lang == 'hi' else 'Owner Profile & Settings' }}</h1>
   </div>
+  <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+</div>
+
+<section class="card" aria-labelledby="owner-settings-h2">
+  <h2 id="owner-settings-h2" class="section-h2">{{ t('owner_id_label') }}: {{ owner.owner_code }}</h2>
   <div class="alert alert-info" style="font-size:14px;">
-    <div>{{ t('owner_id_label') }}: <strong>{{ owner.owner_code }}</strong></div>
-    <div style="margin-top:4px;font-weight:500;">
-      {{ 'नाम, मोबाइल, बिल्डिंग या पता बदलने पर खाता दोबारा सक्रिय होने के लिए एडमिन की मंज़ूरी जरूरी होगी।' if lang == 'hi' else 'Updating your Name, Mobile, Property Name, or Address will require Admin approval before your account is active again.' }}
+    <div style="font-weight:500;">
+      {{ 'नाम या मोबाइल बदलने पर एडमिन की मंज़ूरी जरूरी होगी। तब तक आप रिकॉर्ड देख सकेंगे, पर बदल नहीं सकेंगे।' if lang == 'hi' else 'Changing your Name or Mobile needs Admin approval. Until then you can view your records but not change them.' }}
     </div>
   </div>
+  {% set fd = form_data if form_data is defined and form_data else {} %}
   <form method="post" action="/owner/settings">
     <div class="grid-2">
       <div class="form-group">
-        <label>{{ t('owner_name_label') }} *</label>
-        <input name="full_name" type="text" required value="{{ owner.full_name }}">
+        <label for="os_full_name">{{ t('owner_name_label') }} *</label>
+        <input id="os_full_name" name="full_name" type="text" required value="{{ fd.get('full_name') if fd and fd.get('full_name') is not none else owner.full_name }}">
       </div>
       <div class="form-group">
-        <label>{{ t('owner_contact_label') }} *</label>
-        <input name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ owner.phone }}">
+        <label for="os_phone">{{ t('owner_contact_label') }} *</label>
+        <input id="os_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ fd.get('phone') if fd and fd.get('phone') is not none else owner.phone }}">
       </div>
     </div>
     <div class="grid-2">
       <div class="form-group">
-        <label>{{ t('property_name') }}</label>
-        <input name="property_name" type="text" value="{{ owner.property_name }}">
+        <label for="os_prop_name">{{ t('property_name') }}</label>
+        <input id="os_prop_name" name="property_name" type="text" value="{{ fd.get('property_name') if fd and fd.get('property_name') is not none else owner.property_name }}">
       </div>
       <div class="form-group">
-        <label>{{ t('property_address') }}</label>
-        <input name="property_address" type="text" value="{{ owner.property_address }}">
+        <label for="os_prop_addr">{{ t('property_address') }}</label>
+        <input id="os_prop_addr" name="property_address" type="text" value="{{ fd.get('property_address') if fd and fd.get('property_address') is not none else owner.property_address }}">
       </div>
     </div>
-    <button type="submit" class="btn btn-primary">{{ t('save') }}</button>
+    <button type="submit" class="btn btn-primary btn-block">{{ t('save') }}</button>
   </form>
-</div>
+</section>
 
-<div class="card">
-  <h3 class="card-title">{{ 'पासवर्ड बदलें' if lang == 'hi' else 'Change Account Password' }}</h3>
+<section class="card" aria-labelledby="owner-pwd-h2">
+  <h2 id="owner-pwd-h2" class="section-h2">{{ 'पासवर्ड बदलें' if lang == 'hi' else 'Change Account Password' }}</h2>
   <form method="post" action="/change-password" class="grid-3" style="align-items:end;">
     <div class="form-group" style="margin:0;">
-      <label>{{ 'वर्तमान पासवर्ड' if lang == 'hi' else 'Current Password' }} *</label>
-      <input name="current_password" type="password" required>
+      <label for="os_cur_pwd">{{ 'वर्तमान पासवर्ड' if lang == 'hi' else 'Current Password' }} *</label>
+      <div class="pwd-wrap">
+        <input id="os_cur_pwd" name="current_password" type="password" required>
+        <button type="button" class="pwd-toggle" data-pwd-toggle="os_cur_pwd" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+      </div>
     </div>
     <div class="form-group" style="margin:0;">
-      <label>{{ 'नया पासवर्ड (कम से कम 8 अक्षर)' if lang == 'hi' else 'New Password (min 8 chars)' }} *</label>
-      <input name="new_password" type="password" minlength="8" required>
+      <label for="os_new_pwd">{{ 'नया पासवर्ड (कम से कम 8 अक्षर)' if lang == 'hi' else 'New Password (min 8 chars)' }} *</label>
+      <div class="pwd-wrap">
+        <input id="os_new_pwd" name="new_password" type="password" minlength="8" required>
+        <button type="button" class="pwd-toggle" data-pwd-toggle="os_new_pwd" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+      </div>
     </div>
     <div>
       <button type="submit" class="btn btn-outline btn-block">{{ t('save') }}</button>
     </div>
   </form>
-</div>
+</section>
 
 {% endblock %}

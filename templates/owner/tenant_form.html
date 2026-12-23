@@ -1,62 +1,77 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card">
-  <div class="row-between" style="margin-bottom:10px;">
-    <h2 class="card-title" style="margin:0;">
+{% set fd = form_data if form_data is defined and form_data else {} %}
+{% set cur_entry = (fd.get('entry_mode') or '') if fd.get('entry_mode') is not none else ('owner' if (tenant and tenant.created_by_owner) or not tenant else 'self') %}
+{% set cur_primary_type = fd.get('primary_id_type') or (tenant.primary_id_type if tenant and tenant.primary_id_type else 'aadhaar') %}
+{% set cur_primary_num = (fd.get('primary_id_number') or '') if fd.get('primary_id_number') is not none else (tenant.primary_id_number or tenant.aadhaar_number if tenant else '') %}
+{% set cur_doc = tenant.primary_id_doc_path or tenant.aadhaar_doc_path if tenant else '' %}
+{% set cur_sec_type = (fd.get('secondary_id_type') or '') if fd.get('secondary_id_type') is not none else (tenant.secondary_id_type if tenant else '') %}
+{% set cur_sec_num = (fd.get('secondary_id_number') or '') if fd.get('secondary_id_number') is not none else (tenant.secondary_id_number if tenant else '') %}
+{% set cr_rows = fd.get('co_residents') or [] %}
+
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">
       {% if tenant %}
         {{ 'किरायेदार विवरण बदलें' if lang == 'hi' else 'Edit Tenant Details' }} ({{ tenant.tenant_code }})
       {% else %}
         {{ t('nav_add_tenant') }}
       {% endif %}
-    </h2>
-    <a href="{{ '/owner/tenants/' ~ tenant.id if tenant else '/owner' }}" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+    </h1>
+    <p class="page-subtitle">
+      {{ 'किरायेदार का पूरा विवरण और कोई भी मान्य पहचान पत्र (केवल JPG या PDF, अधिकतम 2 MB) यहाँ दर्ज करें।' if lang == 'hi' else 'Fill tenant details and upload any approved ID documents (JPG or PDF only, max 2 MB).' }}
+    </p>
   </div>
-  <p class="muted">
-    {{ 'किरायेदार का पूरा विवरण और पहचान पत्र (केवल JPG या PDF, अधिकतम 2 MB) यहाँ दर्ज करें।' if lang == 'hi' else 'Fill tenant details and upload ID documents (JPG or PDF only, max 2 MB).' }}
-  </p>
+  <a href="{{ '/owner/tenants/' ~ tenant.id if tenant else '/owner' }}" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+</div>
 
+<section class="card" aria-label="{{ t('nav_add_tenant') }}">
   <form method="post"
         action="{{ '/owner/tenants/' ~ tenant.id ~ '/edit' if tenant else '/owner/tenants/new' }}"
         enctype="multipart/form-data"
         data-compress-uploads="1">
+    <input type="hidden" name="idempotency_key" value="{{ fd.get('idempotency_key') or idempotency_key or '' }}">
 
     <div class="form-group">
       <label for="entry_mode">{{ t('entry_mode_label') }} *</label>
       <select id="entry_mode" name="entry_mode">
-        <option value="owner" {{ 'selected' if (tenant and tenant.created_by_owner) or not tenant else '' }}>{{ t('owner_filled_opt') }}</option>
-        <option value="self" {{ 'selected' if tenant and not tenant.created_by_owner else '' }}>{{ t('self_filled_opt') }}</option>
+        <option value="owner" {{ 'selected' if cur_entry != 'self' else '' }}>{{ t('owner_filled_opt') }}</option>
+        <option value="self" {{ 'selected' if cur_entry == 'self' else '' }}>{{ t('self_filled_opt') }}</option>
       </select>
     </div>
 
     <div class="grid-2">
       <div class="form-group">
         <label for="full_name">{{ t('full_name') }} *</label>
-        <input id="full_name" name="full_name" type="text" required value="{{ tenant.full_name if tenant else '' }}">
+        <input id="full_name" name="full_name" type="text" required value="{{ fd.get('full_name') if fd.get('full_name') is not none else (tenant.full_name or '' if tenant else '') }}">
       </div>
       <div class="form-group">
         <label for="room_number">{{ t('room_number') }}</label>
-        <input id="room_number" name="room_number" type="text" value="{{ tenant.room_number if tenant else '' }}" placeholder="{{ 'जैसे: कमरा 4' if lang == 'hi' else 'e.g. Room 4' }}">
+        <input id="room_number" name="room_number" type="text" value="{{ fd.get('room_number') if fd.get('room_number') is not none else (tenant.room_number or '' if tenant else '') }}" placeholder="{{ 'जैसे: कमरा 4' if lang == 'hi' else 'e.g. Room 4' }}">
       </div>
     </div>
 
     <div class="grid-2">
       <div class="form-group">
         <label for="phone">{{ t('mobile_number') }}</label>
-        <input id="phone" name="phone" type="tel" inputmode="numeric" maxlength="10" value="{{ tenant.phone or '' if tenant else '' }}" placeholder="9876543210">
+        <input id="phone" name="phone" type="tel" inputmode="numeric" maxlength="10" value="{{ fd.get('phone') if fd.get('phone') is not none else (tenant.phone or '' if tenant else '') }}" placeholder="9876543210">
         <div class="help-text">{{ 'अगर मोबाइल नहीं है तो खाली छोड़ सकते हैं।' if lang == 'hi' else 'Optional if tenant does not have a phone.' }}</div>
       </div>
       {% if not tenant %}
       <div class="form-group">
         <label for="login_email">{{ t('set_login_pin_optional') }}</label>
-        <input id="login_email" name="login_email" type="email" placeholder="Optional tenant@example.com" style="margin-bottom:6px;">
-        <input id="login_password" name="login_password" type="password" minlength="8" placeholder="{{ 'कम से कम 8 अक्षरों का पासवर्ड' if lang == 'hi' else 'Optional min 8-char password' }}">
+        <input id="login_email" name="login_email" type="email" value="{{ fd.get('login_email', '') }}" placeholder="Optional tenant@example.com" style="margin-bottom:6px;">
+        <div class="pwd-wrap">
+          <input id="login_password" name="login_password" type="password" minlength="8" placeholder="{{ 'कम से कम 8 अक्षरों का पासवर्ड' if lang == 'hi' else 'Optional min 8-char password' }}">
+          <button type="button" class="pwd-toggle" data-pwd-toggle="login_password" data-show-label="{{ t('show_pwd') }}" data-hide-label="{{ t('hide_pwd') }}" aria-pressed="false">{{ t('show_pwd') }}</button>
+        </div>
         <div class="help-text">{{ 'ईमेल और पासवर्ड डालने पर किरायेदार लॉग इन कर पाएँगे; बिना लॉग इन के आप सारा रिकॉर्ड खुद संभाल सकते हैं।' if lang == 'hi' else 'Leave blank to manage tenant without login, or enter Email + Password (8+ chars).' }}</div>
       </div>
       {% else %}
       <div class="form-group">
         <label for="move_in_date">{{ t('move_in_date') }}</label>
-        <input id="move_in_date" name="move_in_date" type="date" value="{{ tenant.move_in_date if tenant else '' }}">
+        <input id="move_in_date" name="move_in_date" type="date" value="{{ fd.get('move_in_date') if fd.get('move_in_date') is not none else (tenant.move_in_date or '' if tenant else '') }}">
       </div>
       {% endif %}
     </div>
@@ -64,74 +79,92 @@
     <div class="grid-2">
       <div class="form-group">
         <label for="hometown">{{ t('hometown') }} *</label>
-        <input id="hometown" name="hometown" type="text" required value="{{ tenant.hometown if tenant else '' }}">
+        <input id="hometown" name="hometown" type="text" required value="{{ fd.get('hometown') if fd.get('hometown') is not none else (tenant.hometown or '' if tenant else '') }}">
       </div>
       <div class="form-group">
         <label for="last_location">{{ t('last_location') }} *</label>
-        <input id="last_location" name="last_location" type="text" required value="{{ tenant.last_location if tenant else '' }}">
+        <input id="last_location" name="last_location" type="text" required value="{{ fd.get('last_location') if fd.get('last_location') is not none else (tenant.last_location or '' if tenant else '') }}">
       </div>
     </div>
 
     <hr class="divider">
-    <h3 class="card-title">{{ t('id_aadhaar') }} &amp; {{ t('secondary_id_type') }}</h3>
-
-    <div class="grid-2">
-      <div class="form-group">
-        <label for="aadhaar_number">{{ t('aadhaar_number') }} *</label>
-        <input id="aadhaar_number" name="aadhaar_number" type="tel" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" required value="{{ tenant.aadhaar_number if tenant else '' }}" placeholder="123456789012">
-      </div>
-      <div class="form-group">
-        <label for="aadhaar_file">{{ t('aadhaar_upload') }}</label>
-        <input id="aadhaar_file" name="aadhaar_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
-        {% if tenant and tenant.aadhaar_doc_path %}
-        <div class="help-text"><a href="/docs/{{ tenant.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a></div>
-        {% endif %}
-      </div>
-    </div>
+    <h2 class="section-h2">{{ t('primary_id_type') }}</h2>
 
     <div class="grid-3">
       <div class="form-group">
-        <label for="secondary_id_type">{{ t('secondary_id_type') }}</label>
-        <select id="secondary_id_type" name="secondary_id_type">
-          <option value="">-- {{ 'चुनें' if lang == 'hi' else 'None' }} --</option>
-          {% for code in ['voter_id', 'pan', 'driving_license', 'ration_card', 'passport', 'other'] %}
-          <option value="{{ code }}" {{ 'selected' if tenant and tenant.secondary_id_type == code else '' }}>{{ id_type_label(code) }}</option>
+        <label for="primary_id_type">{{ t('primary_id_type') }}</label>
+        <select id="primary_id_type" name="primary_id_type" data-primary-id-select="primary_id_number" required>
+          {% for code in approved_primary_id_types %}
+          <option value="{{ code }}" {{ 'selected' if cur_primary_type == code else '' }}>{{ id_type_label(code) }}</option>
           {% endfor %}
         </select>
       </div>
       <div class="form-group">
-        <label for="secondary_id_number">{{ t('secondary_id_number') }}</label>
-        <input id="secondary_id_number" name="secondary_id_number" type="text" value="{{ tenant.secondary_id_number if tenant else '' }}">
+        <label for="primary_id_number">{{ t('primary_id_number') }}</label>
+        <input id="primary_id_number"
+               name="primary_id_number"
+               type="text"
+               data-primary-id-number="1"
+               {% if cur_primary_type == 'aadhaar' %}inputmode="numeric" pattern="[0-9]{12}" maxlength="12"{% else %}minlength="4"{% endif %}
+               required
+               value="{{ cur_primary_num or '' }}"
+               placeholder="123456789012 / ID">
       </div>
       <div class="form-group">
-        <label for="secondary_id_file">{{ t('secondary_id_upload') }}</label>
-        <input id="secondary_id_file" name="secondary_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
-        {% if tenant and tenant.secondary_id_doc_path %}
-        <div class="help-text"><a href="/docs/{{ tenant.secondary_id_doc_path }}" target="_blank">{{ t('view_doc') }}</a></div>
+        <label for="aadhaar_file">{{ t('primary_id_upload') }}</label>
+        <input id="aadhaar_file" name="aadhaar_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
+        {% if cur_doc %}
+        <div class="help-text"><a href="/docs/{{ cur_doc }}" target="_blank">{{ t('view_doc') }}</a></div>
         {% endif %}
       </div>
     </div>
 
+    <details class="details-card" {{ 'open' if cur_sec_type or cur_sec_num or (tenant and tenant.secondary_id_doc_path) else '' }}>
+      <summary>{{ 'अतिरिक्त पहचान पत्र जोड़ें (वैकल्पिक)' if lang == 'hi' else 'Optional Secondary ID' }}</summary>
+      <div class="grid-3" style="margin-top:10px;">
+        <div class="form-group">
+          <label for="secondary_id_type">{{ t('secondary_id_type') }}</label>
+          <select id="secondary_id_type" name="secondary_id_type">
+            <option value="">-- {{ 'चुनें' if lang == 'hi' else 'None' }} --</option>
+            {% for code in ['voter_id', 'pan', 'driving_license', 'ration_card', 'passport', 'other'] %}
+            <option value="{{ code }}" {{ 'selected' if cur_sec_type == code else '' }}>{{ id_type_label(code) }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="secondary_id_number">{{ t('secondary_id_number') }}</label>
+          <input id="secondary_id_number" name="secondary_id_number" type="text" value="{{ cur_sec_num or '' }}">
+        </div>
+        <div class="form-group">
+          <label for="secondary_id_file">{{ t('secondary_id_upload') }}</label>
+          <input id="secondary_id_file" name="secondary_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
+          {% if tenant and tenant.secondary_id_doc_path %}
+          <div class="help-text"><a href="/docs/{{ tenant.secondary_id_doc_path }}" target="_blank">{{ t('view_doc') }}</a></div>
+          {% endif %}
+        </div>
+      </div>
+    </details>
+
     <hr class="divider">
-    <h3 class="card-title">{{ t('emergency_contact_title') }}</h3>
+    <h2 class="section-h2">{{ t('emergency_contact_title') }}</h2>
     <div class="grid-3">
       <div class="form-group">
         <label for="emergency_contact_name">{{ t('emergency_contact_name') }} *</label>
-        <input id="emergency_contact_name" name="emergency_contact_name" type="text" required value="{{ tenant.emergency_contact_name if tenant else '' }}">
+        <input id="emergency_contact_name" name="emergency_contact_name" type="text" required value="{{ fd.get('emergency_contact_name') if fd.get('emergency_contact_name') is not none else (tenant.emergency_contact_name or '' if tenant else '') }}">
       </div>
       <div class="form-group">
         <label for="emergency_contact_relation">{{ t('emergency_contact_relation') }}</label>
-        <input id="emergency_contact_relation" name="emergency_contact_relation" type="text" value="{{ tenant.emergency_contact_relation if tenant else '' }}">
+        <input id="emergency_contact_relation" name="emergency_contact_relation" type="text" value="{{ fd.get('emergency_contact_relation') if fd.get('emergency_contact_relation') is not none else (tenant.emergency_contact_relation or '' if tenant else '') }}">
       </div>
       <div class="form-group">
         <label for="emergency_contact_phone">{{ t('emergency_contact_phone') }} *</label>
-        <input id="emergency_contact_phone" name="emergency_contact_phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ tenant.emergency_contact_phone if tenant else '' }}">
+        <input id="emergency_contact_phone" name="emergency_contact_phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required value="{{ fd.get('emergency_contact_phone') if fd.get('emergency_contact_phone') is not none else (tenant.emergency_contact_phone or '' if tenant else '') }}">
       </div>
     </div>
 
     {% if not tenant %}
     <hr class="divider">
-    <h3 class="card-title">{{ t('people_living_with_tenant') }}</h3>
+    <h2 class="section-h2">{{ t('people_living_with_tenant') }}</h2>
     <div class="form-group">
       <label for="owner_num_people">{{ t('num_people_owner_pov') }}</label>
       <input id="owner_num_people"
@@ -143,33 +176,67 @@
              min="0"
              max="20"
              required
-             value="0"
+             value="{{ fd.get('num_co_residents', '0') }}"
              data-coresident-target="owner-coresidents-box">
       <div class="help-text">
         {{ 'यदि किरायेदार अकेले रहेंगे तो 0 डालें; अन्यथा साथ रहने वालों की संख्या डालकर सभी का विवरण और आईडी भरें।' if lang == 'hi' else 'Enter 0 if tenant lives alone; otherwise enter count and fill compulsory details & IDs for each person living with tenant.' }}
       </div>
     </div>
-    <div id="owner-coresidents-box"></div>
+    <div id="owner-coresidents-box">
+      {% for idx in range(cr_rows|length) %}
+      {% set cr = cr_rows[idx] %}
+      <div class="tenant-item">
+        <div style="font-weight:800;margin-bottom:8px;color:var(--text);">{{ ('साथ रहने वाला सदस्य #' if lang == 'hi' else 'Person Living #') ~ (idx + 1) }}</div>
+        <div class="grid-3">
+          <div class="form-group"><label for="ow_cr_{{ idx }}_name">{{ t('person_name') }} *</label><input id="ow_cr_{{ idx }}_name" name="member_full_name" type="text" required value="{{ cr.get('full_name', '') }}"></div>
+          <div class="form-group"><label for="ow_cr_{{ idx }}_rel">{{ t('relation') }} *</label><input id="ow_cr_{{ idx }}_rel" name="member_relation" type="text" required value="{{ cr.get('relation', '') }}"></div>
+          <div class="form-group"><label for="ow_cr_{{ idx }}_age">{{ t('age') }} *</label><input id="ow_cr_{{ idx }}_age" name="member_age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" required value="{{ cr.get('age', '') }}"></div>
+        </div>
+        <div class="grid-3">
+          <div class="form-group">
+            <label for="ow_cr_{{ idx }}_type">{{ t('id_type') }} *</label>
+            <select id="ow_cr_{{ idx }}_type" name="member_id_type" required>
+              {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'passport', 'ration_card', 'birth_certificate', 'school_id', 'other'] %}
+              <option value="{{ code }}" {{ 'selected' if cr.get('id_type', 'aadhaar') == code else '' }}>{{ id_type_label(code) }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group"><label for="ow_cr_{{ idx }}_num">{{ t('id_number') }} *</label><input id="ow_cr_{{ idx }}_num" name="member_id_number" type="text" required value="{{ cr.get('id_number', '') }}"></div>
+          <div class="form-group"><label for="ow_cr_{{ idx }}_file">{{ t('id_upload') }} *</label><input id="ow_cr_{{ idx }}_file" name="member_id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" required></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
 
     <hr class="divider">
     <div class="grid-3">
       <div class="form-group">
         <label for="monthly_rent">{{ t('monthly_rent') }} *</label>
-        <input id="monthly_rent" name="monthly_rent" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" required value="0">
+        <input id="monthly_rent" name="monthly_rent" type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="1" required value="{{ fd.get('monthly_rent', '0') }}">
       </div>
       <div class="form-group">
         <label for="rent_due_day">{{ t('rent_due_day') }}</label>
-        <input id="rent_due_day" name="rent_due_day" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="1" max="28" value="1">
+        <input id="rent_due_day" name="rent_due_day" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="1" max="28" value="{{ fd.get('rent_due_day', '1') }}">
       </div>
       <div class="form-group">
         <label for="move_in_date_new">{{ t('move_in_date') }}</label>
-        <input id="move_in_date_new" name="move_in_date" type="date" value="{{ today }}">
+        <input id="move_in_date_new" name="move_in_date" type="date" value="{{ fd.get('move_in_date') or today }}">
       </div>
+    </div>
+
+    <div class="form-group">
+      <label for="owner_form_consent" style="display:flex;gap:10px;align-items:flex-start;font-weight:500;">
+        <input id="owner_form_consent" type="checkbox" name="consent_accepted" value="1" required {{ 'checked' if not fd or fd.get('consent_accepted') else '' }} style="width:20px;height:20px;margin-top:2px;flex-shrink:0;">
+        <span>
+          {{ t('privacy_consent_label') }}
+          (<a href="/privacy" target="_blank">{{ t('privacy_policy_link') }}</a>) *
+        </span>
+      </label>
     </div>
     {% endif %}
 
     <button type="submit" class="btn btn-primary btn-block">{{ t('save') }}</button>
   </form>
-</div>
+</section>
 
 {% endblock %}

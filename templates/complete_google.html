@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card" style="max-width:540px;margin:0 auto;">
-  <h2 class="card-title">{{ t('google_complete_title') }}</h2>
-  <p class="muted">{{ t('google_complete_sub') }}</p>
+<section class="card" style="max-width:540px;margin:0 auto;" aria-labelledby="cg-heading">
+  <h1 id="cg-heading" class="page-h1">{{ t('google_complete_title') }}</h1>
+  <p class="page-subtitle" style="margin-bottom:12px;">{{ t('google_complete_sub') }}</p>
 
   <div class="alert alert-info" style="font-size:14px;">
     Google Email: <strong>{{ onboard.email }}</strong>
@@ -27,12 +27,12 @@
 
     <div class="form-group">
       <label for="g_full_name">{{ t('full_name') }} *</label>
-      <input id="g_full_name" name="full_name" type="text" value="{{ onboard.full_name }}" required>
+      <input id="g_full_name" name="full_name" type="text" autocomplete="name" value="{{ onboard.full_name }}" required>
     </div>
 
     <div class="form-group">
       <label for="g_phone">{{ t('mobile_number') }} *</label>
-      <input id="g_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required placeholder="9876543210">
+      <input id="g_phone" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" autocomplete="tel" required placeholder="9876543210">
     </div>
 
     {% if not onboard.admin_setup %}
@@ -67,6 +67,6 @@
 
     <button type="submit" class="btn btn-primary btn-block">{{ 'पंजीकरण पूरा करें' if lang == 'hi' else 'Complete Registration' }}</button>
   </form>
-</div>
+</section>
 
 {% endblock %}

@@ -1088,6 +1088,7 @@ def test_owner_and_admin_all_screen_actions_work_and_enforced(monkeypatch):
     assert c_own.post("/change-password", data={"current_password": "OldPassword1", "new_password": "NewPassword!9"}, follow_redirects=False).status_code == 303
 
     # Owner can also create a tenant WITHOUT any login email (owner-managed tenant)
+    before_no_login = len(rpc_calls)
     r_no_login = c_own.post(
         "/owner/tenants/new",
         data={
@@ -1102,12 +1103,15 @@ def test_owner_and_admin_all_screen_actions_work_and_enforced(monkeypatch):
             "emergency_contact_phone": "9811113333",
             "monthly_rent": "6000",
             "rent_due_day": "5",
-            "coresidents_count": "0",
+            "num_co_residents": "0",
+            "consent_accepted": "1",
         },
         follow_redirects=False,
     )
     assert r_no_login.status_code == 303
-    assert not any(c[0] == "fn:owner_provision_tenant_login" for c in rpc_calls)
+    assert r_no_login.headers["location"] == "/owner/tenants/ok-1"
+    assert any(c[0] == "owner_create_tenant_atomic" for c in rpc_calls[before_no_login:])
+    assert not any(c[0] == "fn:owner_provision_tenant_email_login" for c in rpc_calls[before_no_login:])
 
     # Admin actions (review owner/tenant, delete/restore, unlock)
     admin_cookie = encode_signed_cookie({
@@ -1396,3 +1400,979 @@ def test_phase2_web_and_android_rent_not_set_partial_advance_reverse_and_receipt
     for marker in ("get_tenant_ledger", "show_receipt_dialog", "payment_date", "replaces_payment_id", "can_edit_payment"):
         assert marker in ten_py
 
+
+def test_phase3_sticky_422_forms_r04_privacy_consent_c02_c17_r06_b15(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+    from app.supabase_client import SupabaseError
+
+    client = TestClient(app)
+
+    # B15: Bilingual Privacy Notice & Data Retention route
+    r_priv_en = client.get("/privacy")
+    assert r_priv_en.status_code == 200
+    assert "6 months" in r_priv_en.text
+    assert "14 days" in r_priv_en.text
+    client.cookies.set("ks_lang", "hi")
+    r_priv_hi = client.get("/privacy")
+    assert r_priv_hi.status_code == 200
+    assert "6 महीने" in r_priv_hi.text
+    assert "14 दिन" in r_priv_hi.text
+    client.cookies.delete("ks_lang")
+
+    uploads = []
+    rpc_calls = []
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "owners":
+            row = {"id": "own-1", "owner_code": "OWN-1001", "full_name": "Patel", "phone": "9800000000", "property_name": "Patel Niwas", "approval_status": "approved", "is_active": True}
+            return row if single else [row]
+        if table == "tenants":
+            return None if single else []
+        if table == "notifications":
+            return []
+        return None if single else []
+
+    async def fake_upload(bucket: str, path: str, access_token: str, data: bytes, content_type: str):
+        uploads.append((bucket, path, content_type))
+        return path
+
+    async def fake_rpc(fn_name: str, access_token: str, params: dict):
+        rpc_calls.append((fn_name, params))
+        if fn_name in ("submit_tenant_onboarding_atomic", "owner_create_tenant_atomic"):
+            return {"id": "ten-atomic-1", **params}
+        return {}
+
+    async def fake_get_auth_user(access_token: str):
+        return {"id": "ten-u1", "email": "tenant@example.com", "email_confirmed_at": "2026-12-01T00:00:00Z", "user_metadata": {"phone": "9812345678", "owner_id": "own-1"}}
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "upload_file", fake_upload)
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    monkeypatch.setattr(app_main.db, "get_auth_user", fake_get_auth_user)
+
+    owner_cookie = encode_signed_cookie({"access_token": "tok_own", "refresh_token": "r", "role": "owner", "user_id": "own-1", "email_verified": True, "expires_at": 9999999999})
+    c_own = TestClient(app)
+    c_own.cookies.set(SESSION_COOKIE, owner_cookie)
+
+    # C02: Missing consent_accepted returns 422 and keeps all non-file typed inputs
+    r_bad = c_own.post(
+        "/owner/tenants/new",
+        data={
+            "entry_mode": "owner",
+            "full_name": "Sticky Rohan",
+            "room_number": "302",
+            "phone": "9876543210",
+            "hometown": "Varanasi",
+            "last_location": "Prayagraj",
+            "primary_id_type": "pan",
+            "primary_id_number": "ABCDE1234F",
+            "emergency_contact_name": "Father Kin",
+            "emergency_contact_phone": "9811122233",
+            "monthly_rent": "7500",
+            "rent_due_day": "5",
+            "num_co_residents": "0",
+        },
+        follow_redirects=False,
+    )
+    assert r_bad.status_code == 422
+    assert "Sticky Rohan" in r_bad.text
+    assert "Varanasi" in r_bad.text
+    assert "Prayagraj" in r_bad.text
+    assert "ABCDE1234F" in r_bad.text
+    assert "7500" in r_bad.text
+
+    # R04 + R06: Non-Aadhaar PAN ID without Aadhaar succeeds atomically via owner_create_tenant_atomic
+    r_ok = c_own.post(
+        "/owner/tenants/new",
+        data={
+            "entry_mode": "owner",
+            "full_name": "Rohan PAN",
+            "room_number": "302",
+            "phone": "9876543210",
+            "hometown": "Varanasi",
+            "last_location": "Prayagraj",
+            "primary_id_type": "pan",
+            "primary_id_number": "ABCDE1234F",
+            "emergency_contact_name": "Father Kin",
+            "emergency_contact_phone": "9811122233",
+            "monthly_rent": "7500",
+            "rent_due_day": "5",
+            "num_co_residents": "0",
+            "consent_accepted": "1",
+            "idempotency_key": "own-idem-web-1",
+        },
+        follow_redirects=False,
+    )
+    assert r_ok.status_code == 303
+    assert any(fn == "owner_create_tenant_atomic" and p["p_primary_id_type"] == "pan" and p["p_primary_id_number"] == "ABCDE1234F" and p["p_idempotency_key"] == "own-idem-web-1" for fn, p in rpc_calls)
+
+    # C02 + C17 + R04 on Tenant onboarding
+    ten_cookie = encode_signed_cookie({"access_token": "tok_ten", "refresh_token": "r", "role": "tenant", "user_id": "ten-u1", "email_verified": True, "expires_at": 9999999999})
+    c_ten = TestClient(app)
+    c_ten.cookies.set(SESSION_COOKIE, ten_cookie)
+
+    r_ten_bad = c_ten.post(
+        "/tenant/profile",
+        data={
+            "full_name": "Sticky Seema",
+            "room_number": "B-4",
+            "hometown": "Lucknow",
+            "last_location": "Kanpur",
+            "primary_id_type": "voter_id",
+            "primary_id_number": "VOT889900",
+            "emergency_contact_name": "Brother Kin",
+            "emergency_contact_phone": "9822233344",
+            "num_co_residents": "1",
+            "member_full_name": "Amit Kumar",
+            "member_relation": "Spouse",
+            "member_age": "31",
+            "member_id_type": "passport",
+            "member_id_number": "P1234567",
+            "consent_accepted": "1",
+        },
+        follow_redirects=False,
+    )
+    assert r_ten_bad.status_code == 422
+    assert "Sticky Seema" in r_ten_bad.text
+    assert "Lucknow" in r_ten_bad.text
+    assert "VOT889900" in r_ten_bad.text
+    assert "Amit Kumar" in r_ten_bad.text
+    assert "P1234567" in r_ten_bad.text
+
+    buf = BytesIO()
+    Image.new("RGB", (20, 20), color=(20, 80, 140)).save(buf, format="JPEG")
+    jpg_bytes = buf.getvalue()
+
+    r_ten_ok = c_ten.post(
+        "/tenant/profile",
+        data={
+            "full_name": "Seema Voter",
+            "room_number": "B-4",
+            "hometown": "Lucknow",
+            "last_location": "Kanpur",
+            "primary_id_type": "voter_id",
+            "primary_id_number": "VOT889900",
+            "emergency_contact_name": "Brother Kin",
+            "emergency_contact_phone": "9822233344",
+            "num_co_residents": "1",
+            "member_full_name": "Amit Kumar",
+            "member_relation": "Spouse",
+            "member_age": "31",
+            "member_id_type": "passport",
+            "member_id_number": "P1234567",
+            "consent_accepted": "1",
+            "idempotency_key": "ten-idem-web-1",
+        },
+        files=[
+            ("aadhaar_file", ("id.jpg", jpg_bytes, "image/jpeg")),
+            ("member_id_file", ("mem.jpg", jpg_bytes, "image/jpeg")),
+        ],
+        follow_redirects=False,
+    )
+    assert r_ten_ok.status_code == 303
+    assert len([u for u in uploads if u[1].startswith("staging/ten-u1/ten-idem-web-1/")]) == 2
+    assert any(fn == "submit_tenant_onboarding_atomic" and p["p_primary_id_type"] == "voter_id" and p["p_primary_id_number"] == "VOT889900" and len(p["p_co_residents"]) == 1 for fn, p in rpc_calls)
+
+
+def test_phase3_owner_detail_and_approvals_show_full_id_and_docs_while_other_views_mask(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    sample_tenant = {
+        "id": "ten-1",
+        "owner_id": "own-1",
+        "tenant_code": "TEN-1001",
+        "full_name": "Ramesh Tenant",
+        "room_number": "101",
+        "phone": "9800000001",
+        "hometown": "Gaya",
+        "last_location": "Patna",
+        "primary_id_type": "aadhaar",
+        "primary_id_number": "123456789012",
+        "aadhaar_number": "123456789012",
+        "aadhaar_doc_path": "staging/ten-u1/doc/aadhaar.jpg",
+        "primary_id_doc_path": "staging/ten-u1/doc/aadhaar.jpg",
+        "secondary_id_type": "pan",
+        "secondary_id_number": "ABCDE9999Z",
+        "secondary_id_doc_path": "staging/ten-u1/doc/pan.pdf",
+        "emergency_contact_name": "Kin",
+        "emergency_contact_phone": "9800000099",
+        "occupants_count": 2,
+        "monthly_rent": 6000,
+        "approval_status": "pending",
+        "lifecycle_status": "active",
+    }
+    sample_member = {
+        "id": "mem-1",
+        "tenant_id": "ten-1",
+        "full_name": "Suresh Member",
+        "relation": "Brother",
+        "age": 24,
+        "id_type": "voter_id",
+        "id_number": "VOT4455667",
+        "id_doc_path": "staging/ten-u1/doc/mem_id.jpg",
+        "status": "pending_add",
+        "is_active": True,
+    }
+
+    reveal_calls = []
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "owners":
+            if access_token == "tok_own2":
+                row = {"id": "own-2", "owner_code": "OWN-1002", "full_name": "Other Owner", "phone": "9900000002", "property_name": "B", "approval_status": "approved", "is_active": True}
+            else:
+                row = {"id": "own-1", "owner_code": "OWN-1001", "full_name": "Patel", "phone": "9900000001", "property_name": "A", "approval_status": "approved", "is_active": True}
+            return row if single else [row]
+        if table == "tenants":
+            if access_token == "tok_own2":
+                return None if single else []
+            return sample_tenant if single else [sample_tenant]
+        if table == "household_members":
+            if access_token == "tok_own2":
+                return []
+            return [sample_member]
+        return None if single else []
+
+    async def fake_rpc(fn_name: str, access_token: str, params: dict):
+        if fn_name == "reveal_tenant_sensitive_ids":
+            reveal_calls.append((access_token, params))
+            return {"tenant_id": "ten-1", "primary_id_type": "aadhaar", "primary_id_number": "123456789012", "members": [sample_member]}
+        if fn_name == "get_tenant_ledger":
+            return {"billing_month": "2026-12", "rent_status": "set", "current_month_rent": 6000, "effective_rent_today": 6000, "arrears_prior": 0, "current_month_approved_paid": 0, "current_month_pending": 0, "net_balance_due": 6000, "advance_balance": 0, "month_status": "unpaid", "is_overdue": False, "as_of_ist": "2026-12-22"}
+        if fn_name == "get_payments_page":
+            return {"total_count": 0, "payments": []}
+        return {}
+
+    async def fake_download(bucket: str, path: str, access_token: str):
+        if access_token == "tok_own2":
+            from app.supabase_client import SupabaseError
+            raise SupabaseError("Denied", 404)
+        return b"%PDF-1.4 sample", "application/pdf"
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    monkeypatch.setattr(app_main.db, "download_file", fake_download)
+
+    own1_cookie = encode_signed_cookie({"access_token": "tok_own1", "refresh_token": "r", "role": "owner", "user_id": "own-1", "email_verified": True, "expires_at": 9999999999})
+    c_own1 = TestClient(app)
+    c_own1.cookies.set(SESSION_COOKIE, own1_cookie)
+
+    # Approved Owner sees FULL Aadhaar/ID + Co-resident ID + doc links on BOTH detail and approvals, NO reveal step
+    det_html = c_own1.get("/owner/tenants/ten-1").text
+    assert "123456789012" in det_html
+    assert "VOT4455667" in det_html
+    assert "/docs/staging/ten-u1/doc/aadhaar.jpg" in det_html
+    assert "/docs/staging/ten-u1/doc/mem_id.jpg" in det_html
+    assert "data-reveal-ids-btn" not in det_html
+
+    app_html = c_own1.get("/owner/approvals").text
+    assert "123456789012" in app_html
+    assert "VOT4455667" in app_html
+    assert "/docs/staging/ten-u1/doc/aadhaar.jpg" in app_html
+    assert "/docs/staging/ten-u1/doc/mem_id.jpg" in app_html
+
+    # Different Owner cannot see tenant detail or docs
+    own2_cookie = encode_signed_cookie({"access_token": "tok_own2", "refresh_token": "r", "role": "owner", "user_id": "own-2", "email_verified": True, "expires_at": 9999999999})
+    c_own2 = TestClient(app)
+    c_own2.cookies.set(SESSION_COOKIE, own2_cookie)
+    assert c_own2.get("/owner/tenants/ten-1", follow_redirects=False).status_code == 303
+    assert c_own2.get("/docs/staging/ten-u1/doc/aadhaar.jpg", follow_redirects=False).status_code == 404
+
+    # Routine tenant & admin overview screens mask IDs and do not put raw IDs in data-search
+    ten_cookie = encode_signed_cookie({"access_token": "tok_ten", "refresh_token": "r", "role": "tenant", "user_id": "ten-u1", "email_verified": True, "expires_at": 9999999999})
+    c_ten = TestClient(app)
+    c_ten.cookies.set(SESSION_COOKIE, ten_cookie)
+    t_dash_html = c_ten.get("/tenant").text
+    assert "XXXX-XXXX-9012" in t_dash_html
+    assert "123456789012" not in t_dash_html
+    assert "/tenants/ten-1/reveal-ids" in t_dash_html
+
+    t_mem_html = c_ten.get("/tenant/members").text
+    assert "******5667" in t_mem_html
+    assert "VOT4455667" not in t_mem_html
+
+    adm_cookie = encode_signed_cookie({"access_token": "tok_adm", "refresh_token": "r", "role": "admin", "user_id": "adm-1", "email_verified": True, "expires_at": 9999999999})
+    c_adm = TestClient(app)
+    c_adm.cookies.set(SESSION_COOKIE, adm_cookie)
+    adm_html = c_adm.get("/admin?tab=all").text
+    assert "XXXX-XXXX-9012" in adm_html
+    assert "123456789012" not in adm_html
+    assert "VOT4455667" not in adm_html
+
+    r_rev = c_ten.post("/tenants/ten-1/reveal-ids")
+    assert r_rev.status_code == 200
+    assert r_rev.json()["primary_id_number"] == "123456789012"
+    assert len(reveal_calls) == 1
+
+
+def test_phase3_h01_h02_b04_r02_assets_and_android():
+    js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    # H02: Web must not show premature "Updated! Syncing in background..." or pre-hide targets before fetch resolves
+    assert "Updated! Syncing in background..." not in js
+    assert "data-reveal-ids-btn" in js
+    assert "data-primary-id-select" in js
+
+    # B04 + B03 + B15 in Android auth_views
+    and_auth = (BASE_DIR / "android_app" / "auth_views.py").read_text(encoding="utf-8")
+    assert "login_btn.disabled = False" in and_auth
+    assert "lockout_recovery_help" in and_auth
+    assert "show_privacy_dialog" in and_auth
+
+    # H01 + H02 + C17 + R04 + Approved Owner Full ID & Docs in Android views
+    and_own = (BASE_DIR / "android_app" / "owner_views.py").read_text(encoding="utf-8")
+    and_ten = (BASE_DIR / "android_app" / "tenant_views.py").read_text(encoding="utf-8")
+    and_adm = (BASE_DIR / "android_app" / "admin_views.py").read_text(encoding="utf-8")
+    for src in (and_own, and_ten, and_adm):
+        assert "await remote_call()" in src
+    assert "owner_create_tenant_atomic" in and_own
+    assert "Open ID Doc" in and_own
+    assert "primary_id_number" in and_own
+    assert '"approval_status": "pending"' not in and_own
+    assert "delete_files" in and_own
+    assert "submit_tenant_onboarding_atomic" in and_ten
+    assert "tenant_form_dirty" in and_ten
+    assert "mask_id_number" in and_ten
+    assert "delete_files" in and_ten
+    assert "show_reveal_ids_dialog" in and_adm
+    assert "mask_id_number" in and_adm
+
+    # R02 manual-only, dry-run by default retention purge assets
+    fn_purge = (BASE_DIR / "supabase" / "functions" / "retention-purge" / "index.ts").read_text(encoding="utf-8")
+    wf_purge = (BASE_DIR / ".github" / "workflows" / "retention-purge.yml").read_text(encoding="utf-8")
+    assert "purge_expired_retention_data" in fn_purge
+    assert "const dryRun = body.dry_run !== false;" in fn_purge
+    assert "abandoned_upload_paths" in fn_purge
+    assert "retention-purge" in wf_purge
+    assert "workflow_dispatch:" in wf_purge
+    assert "schedule:" not in wf_purge
+    assert 'default: "false"' in wf_purge
+
+
+def test_web_login_forwards_visitor_ip_with_proxy_secret(monkeypatch):
+    from app import main as app_main
+    from app.config import get_settings
+
+    monkeypatch.setenv("INTERNAL_PROXY_SECRET", "proxy-secret-xyz")
+    get_settings.cache_clear()
+    captured = []
+
+    async def fake_invoke(name: str, payload: dict, access_token: str | None = None, extra_headers: dict | None = None):
+        captured.append((name, payload, extra_headers))
+        role = "admin" if payload.get("expected_role") == "admin" else "owner"
+        return {
+            "role": role,
+            "email_verified": True,
+            "email": payload.get("identifier"),
+            "session": {"access_token": "tok", "refresh_token": "ref", "expires_at": 9999999999, "user": {"id": "u-1"}},
+        }
+
+    try:
+        monkeypatch.setattr(app_main.db, "invoke_function", fake_invoke)
+        c = TestClient(app)
+
+        # Spoofed leftmost XFF entry is ignored; rightmost peer/CF header IP is forwarded with proxy secret
+        r_user = c.post(
+            "/login",
+            data={"email": "owner@example.com", "password": "Password@123"},
+            headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.77"},
+            follow_redirects=False,
+        )
+        assert r_user.status_code == 303
+
+        r_adm = c.post(
+            "/ks-admin/login",
+            data={"email": "admin@example.com", "password": "Password@123"},
+            headers={"CF-Connecting-IP": "198.51.100.42"},
+            follow_redirects=False,
+        )
+        assert r_adm.status_code == 303
+
+        assert len(captured) == 2
+        assert captured[0][2] == {
+            "X-KirayaSetu-Proxy-Secret": "proxy-secret-xyz",
+            "X-KirayaSetu-Visitor-IP": "203.0.113.77",
+        }
+        assert captured[1][2] == {
+            "X-KirayaSetu-Proxy-Secret": "proxy-secret-xyz",
+            "X-KirayaSetu-Visitor-IP": "198.51.100.42",
+        }
+
+        fn_src = (BASE_DIR / "supabase" / "functions" / "auth-pin" / "index.ts").read_text(encoding="utf-8")
+        assert 'req.headers.get("x-kirayasetu-proxy-secret")' in fn_src
+        assert 'req.headers.get("x-kirayasetu-visitor-ip")' in fn_src
+        assert "timingSafeEqual(hdrSecret, proxySecret)" in fn_src
+    finally:
+        monkeypatch.delenv("INTERNAL_PROXY_SECRET", raising=False)
+        get_settings.cache_clear()
+
+
+def test_owner_keeps_access_after_editing_settings_web(monkeypatch):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    owner_row = {
+        "id": "own-1",
+        "owner_code": "OWN-1001",
+        "full_name": "Patel Owner",
+        "phone": "9800000001",
+        "property_name": "Patel Niwas",
+        "property_address": "MG Road",
+        "approval_status": "approved",
+        "is_active": True,
+        "preferred_language": "en",
+    }
+    updates_made = []
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "owners":
+            return dict(owner_row) if single else [dict(owner_row)]
+        if table == "tenants":
+            return []
+        if table == "payments":
+            return []
+        if table == "monthly_dues":
+            return []
+        return None if single else []
+
+    async def fake_update(table: str, access_token: str, filters: dict, payload: dict, **kwargs):
+        updates_made.append((table, payload))
+        assert "approval_status" not in payload
+        owner_row.update(payload)
+        return []
+
+    async def fake_rpc(fn_name: str, access_token: str, params: dict):
+        return []
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "update", fake_update)
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+
+    own_cookie = encode_signed_cookie({"access_token": "tok_own1", "refresh_token": "r", "role": "owner", "user_id": "own-1", "email_verified": True, "expires_at": 9999999999})
+    c = TestClient(app)
+    c.cookies.set(SESSION_COOKIE, own_cookie)
+
+    r_lang = c.get("/set-lang?lang=hi&next=/owner/settings", follow_redirects=False)
+    assert r_lang.status_code == 303
+
+    r_save = c.post(
+        "/owner/settings",
+        data={"full_name": "Patel Owner", "phone": "9800000001", "property_name": "Patel Niwas", "property_address": "MG Road"},
+        follow_redirects=False,
+    )
+    assert r_save.status_code == 303
+    assert "/owner/settings" in r_save.headers["location"]
+    assert owner_row["approval_status"] == "approved"
+    assert c.get("/owner").status_code == 200
+    assert c.get("/owner/settings").status_code == 200
+    assert any(t == "owners" and p.get("preferred_language") == "hi" for t, p in updates_made)
+
+
+def test_abandoned_upload_cleanup_on_precommit_failure(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+    from app.supabase_client import SupabaseError
+
+    owner_row = {"id": "own-1", "owner_code": "OWN-1001", "full_name": "Patel", "phone": "9800000001", "property_name": "Niwas", "approval_status": "approved", "is_active": True}
+    buf = BytesIO()
+    Image.new("RGB", (40, 40), (10, 20, 30)).save(buf, format="JPEG")
+    jpg_bytes = buf.getvalue()
+
+    uploads = []
+    deleted_batches = []
+
+    async def fake_select(table: str, access_token: str | None = None, filters: dict | None = None, single: bool = False, **kwargs):
+        if table == "owners":
+            return owner_row if single else [owner_row]
+        if table == "tenants":
+            return None if single else []
+        return None if single else []
+
+    async def fake_get_auth_user(access_token: str):
+        return {"id": "ten-u1", "email": "tenant@example.com", "user_metadata": {"phone": "9800000002"}}
+
+    async def fake_upload(bucket: str, path: str, access_token: str, data: bytes, ct: str):
+        uploads.append(path)
+        return path
+
+    async def fake_delete_files(bucket: str, paths: list[str], access_token: str):
+        deleted_batches.append((bucket, list(paths)))
+
+    async def fake_rpc_fail(fn_name: str, access_token: str, params: dict):
+        raise SupabaseError("Simulated DB atomic failure", 400)
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "get_auth_user", fake_get_auth_user)
+    monkeypatch.setattr(app_main.db, "upload_file", fake_upload)
+    monkeypatch.setattr(app_main.db, "delete_files", fake_delete_files)
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc_fail)
+
+    # 1) Owner add tenant RPC failure cleans up staged primary + member files immediately
+    own_cookie = encode_signed_cookie({"access_token": "tok_own1", "refresh_token": "r", "role": "owner", "user_id": "own-1", "email_verified": True, "expires_at": 9999999999})
+    c_own = TestClient(app)
+    c_own.cookies.set(SESSION_COOKIE, own_cookie)
+    r_own = c_own.post(
+        "/owner/tenants/new",
+        data={
+            "entry_mode": "assisted",
+            "full_name": "Abandon Test",
+            "room_number": "12",
+            "phone": "9811111111",
+            "hometown": "Patna",
+            "last_location": "Gaya",
+            "primary_id_type": "voter_id",
+            "primary_id_number": "VOT112233",
+            "emergency_contact_name": "Kin",
+            "emergency_contact_phone": "9822222222",
+            "monthly_rent": "5000",
+            "rent_due_day": "1",
+            "num_co_residents": "1",
+            "member_full_name": "Co One",
+            "member_relation": "Brother",
+            "member_age": "22",
+            "member_id_type": "pan",
+            "member_id_number": "ABCDE1234F",
+            "consent_accepted": "1",
+            "idempotency_key": "abandon-own-1",
+        },
+        files=[
+            ("aadhaar_file", ("id.jpg", jpg_bytes, "image/jpeg")),
+            ("member_id_file", ("mem.jpg", jpg_bytes, "image/jpeg")),
+        ],
+    )
+    assert r_own.status_code == 422
+    assert len(uploads) == 2
+    assert len(deleted_batches) == 1
+    assert deleted_batches[0][0] == "tenant-docs"
+    assert set(deleted_batches[0][1]) == set(uploads)
+
+    # 2) Tenant onboarding RPC failure cleans up all staged files immediately
+    uploads.clear()
+    deleted_batches.clear()
+    ten_cookie = encode_signed_cookie({"access_token": "tok_ten", "refresh_token": "r", "role": "tenant", "user_id": "ten-u1", "email_verified": True, "expires_at": 9999999999})
+    c_ten = TestClient(app)
+    c_ten.cookies.set(SESSION_COOKIE, ten_cookie)
+    r_ten = c_ten.post(
+        "/tenant/profile",
+        data={
+            "full_name": "Seema Fail",
+            "room_number": "B-4",
+            "hometown": "Lucknow",
+            "last_location": "Kanpur",
+            "primary_id_type": "voter_id",
+            "primary_id_number": "VOT889900",
+            "emergency_contact_name": "Brother Kin",
+            "emergency_contact_phone": "9822233344",
+            "num_co_residents": "1",
+            "member_full_name": "Amit Kumar",
+            "member_relation": "Spouse",
+            "member_age": "31",
+            "member_id_type": "passport",
+            "member_id_number": "P1234567",
+            "consent_accepted": "1",
+            "idempotency_key": "abandon-ten-1",
+        },
+        files=[
+            ("aadhaar_file", ("id.jpg", jpg_bytes, "image/jpeg")),
+            ("member_id_file", ("mem.jpg", jpg_bytes, "image/jpeg")),
+        ],
+    )
+    assert r_ten.status_code == 422
+    assert len(uploads) == 2
+    assert len(deleted_batches) == 1
+    assert set(deleted_batches[0][1]) == set(uploads)
+
+
+
+
+def _owner_client(monkeypatch, owner_row):
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    tenant = {"id": "t-1", "owner_id": "own-1", "full_name": "Ravi Kumar", "room_number": "7B", "phone": "9700000001",
+              "tenant_code": "TEN-1", "monthly_rent": 5000, "approval_status": "approved", "lifecycle_status": "active",
+              "is_active": True, "occupants_count": 1}
+
+    async def fake_select(table, access_token=None, filters=None, single=False, **kwargs):
+        if table == "owners":
+            return dict(owner_row) if single else [dict(owner_row)]
+        if table == "tenants":
+            return dict(tenant) if single else [dict(tenant)]
+        return None if single else []
+
+    async def fake_rpc(fn_name, access_token, params):
+        return {}
+
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    cookie = encode_signed_cookie({"access_token": "tok", "refresh_token": "r", "role": "owner", "user_id": "own-1",
+                                   "email_verified": True, "expires_at": 9999999999})
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, cookie)
+    return client
+
+
+def test_0019_previously_approved_pending_owner_gets_read_only_screens(monkeypatch):
+    import re
+
+    row = {"id": "own-1", "owner_code": "OWN-1", "full_name": "P", "phone": "9800000001", "property_name": "Niwas",
+           "approval_status": "pending", "was_approved": True, "is_active": True, "preferred_language": "en"}
+    c = _owner_client(monkeypatch, row)
+    for url in ("/owner", "/owner/tenants/t-1", "/owner/payments", "/owner/old-tenants"):
+        res = c.get(url, follow_redirects=False)
+        assert res.status_code == 200, url
+        assert "You can view your records" in res.text, url
+        assert "read-only-view" in res.text, url
+        # Pending read-only owners do not see Add Tenant, Approvals, or Settings tabs in either nav bar.
+        d_nav = re.search(r'<nav class="desktop-nav".*?</nav>', res.text, re.S)
+        b_nav = re.search(r'<nav class="bottom-nav".*?</nav>', res.text, re.S)
+        assert d_nav and b_nav, url
+        for nav_html in (d_nav.group(0), b_nav.group(0)):
+            assert 'href="/owner/tenants/new"' not in nav_html, url
+            assert 'href="/owner/approvals"' not in nav_html, url
+            assert 'href="/owner/settings"' not in nav_html, url
+            assert 'href="/owner"' in nav_html, url
+            assert 'href="/owner/payments"' in nav_html, url
+            assert 'href="/owner/old-tenants"' in nav_html, url
+    assert "Ravi Kumar" in c.get("/owner").text
+
+    # Writes redirect to /owner with a bilingual message (NOT /login).
+    for post_url, form_data in (
+        ("/owner/tenants/t-1/rent", {"new_rent": "1"}),
+        ("/owner/tenants/new", {"full_name": "X"}),
+        ("/owner/settings", {"full_name": "P", "phone": "9800000001", "property_name": "Niwas", "property_address": ""}),
+        ("/owner/payments/p-1/review", {"decision": "approve"}),
+    ):
+        res = c.post(post_url, data=form_data, follow_redirects=False)
+        assert res.status_code == 303 and res.headers["location"] == "/owner", post_url
+        landing = c.get("/owner")
+        assert "pending Admin approval" in landing.text, post_url
+
+    # Unauthenticated POST still goes to /login.
+    anon = TestClient(app)
+    res_anon = anon.post("/owner/tenants/t-1/rent", data={"new_rent": "1"}, follow_redirects=False)
+    assert res_anon.status_code == 303 and res_anon.headers["location"] == "/login"
+
+
+def test_0019_never_approved_owner_still_sees_waiting_screen(monkeypatch):
+    row = {"id": "own-1", "owner_code": "OWN-1", "full_name": "P", "phone": "9800000001", "property_name": "Niwas",
+           "approval_status": "pending", "was_approved": False, "is_active": True, "preferred_language": "en"}
+    c = _owner_client(monkeypatch, row)
+    assert "Ravi Kumar" not in c.get("/owner").text
+    assert c.get("/owner/payments", follow_redirects=False).status_code == 303
+
+
+def test_0019_approved_owner_still_sees_all_nav_tabs_and_settings_copy(monkeypatch):
+    row = {"id": "own-1", "owner_code": "OWN-1", "full_name": "P", "phone": "9800000001", "property_name": "Niwas",
+           "approval_status": "approved", "was_approved": True, "is_active": True, "preferred_language": "en"}
+    c = _owner_client(monkeypatch, row)
+    dash = c.get("/owner")
+    assert dash.status_code == 200
+    assert 'href="/owner/tenants/new"' in dash.text
+    assert 'href="/owner/approvals"' in dash.text
+    assert 'href="/owner/settings"' in dash.text
+
+    settings_src = (BASE_DIR / "templates" / "owner" / "settings.html").read_text(encoding="utf-8")
+    assert "Changing your Name or Mobile needs Admin approval." in settings_src
+    assert "Property Name, or Address" not in settings_src
+
+
+def test_0019_android_owner_read_only_visibility_and_blocks(monkeypatch):
+    import asyncio
+    import importlib
+    import sys
+    from types import ModuleType
+
+    class _AttrNS:
+        def __getattr__(self, name: str):
+            return name
+
+    class _Ctrl:
+        def __init__(self, *args, **kwargs):
+            self.controls = list(kwargs.get("controls", args[0] if args and isinstance(args[0], list) else []))
+            self.content = kwargs.get("content", args[0] if args and not isinstance(args[0], list) else None)
+            self.visible = kwargs.get("visible", True)
+            self.data = kwargs.get("data", None)
+            self.value = kwargs.get("value", "")
+            self.bgcolor = kwargs.get("bgcolor", None)
+            self.border = kwargs.get("border", None)
+            self.disabled = kwargs.get("disabled", False)
+            self.input_filter = kwargs.get("input_filter", None)
+            self.on_click = kwargs.get("on_click", None)
+            self.on_change = kwargs.get("on_change", None)
+            self.on_select = kwargs.get("on_select", None)
+
+    class _FakeFlet(ModuleType):
+        FontWeight = _AttrNS()
+        Icons = _AttrNS()
+        KeyboardType = _AttrNS()
+        MainAxisAlignment = _AttrNS()
+        ScrollMode = _AttrNS()
+        FilePickerFileType = _AttrNS()
+
+        class Border:
+            @staticmethod
+            def all(*args, **kwargs):
+                return ("Border", args, kwargs)
+
+        def __getattr__(self, name: str):
+            if name in ("Control", "ControlEvent"):
+                return _Ctrl
+            return _Ctrl
+
+    fake_ft = _FakeFlet("flet")
+    monkeypatch.syspath_prepend(str(BASE_DIR / "android_app"))
+    monkeypatch.setitem(sys.modules, "flet", fake_ft)
+    for mod_name in ("i18n_app", "validators", "supabase_api", "ui_helpers", "owner_views"):
+        sys.modules.pop(mod_name, None)
+
+    ui_helpers = importlib.import_module("ui_helpers")
+    owner_views = importlib.import_module("owner_views")
+
+    class _FakePage:
+        def __init__(self):
+            self.controls = []
+            self.appbar = None
+            self.navigation_bar = None
+            self.dialogs = []
+
+        def update(self):
+            pass
+
+        def run_task(self, fn, *args, **kwargs):
+            return None
+
+        def show_dialog(self, dlg):
+            self.dialogs.append(dlg)
+
+    class _FakeApi:
+        def __init__(self, owner_row: dict):
+            self.owner_row = owner_row
+
+        async def select(self, table: str, token: str, params: dict, single: bool = False):
+            if table == "owners":
+                return dict(self.owner_row)
+            if table == "tenants":
+                tid_f = str(params.get("id", ""))
+                if tid_f == "eq.t-1":
+                    return {"id": "t-1", "owner_id": "own-1", "full_name": "Ravi Kumar", "room_number": "7B", "phone": "9700000001", "tenant_code": "TEN-1", "monthly_rent": 5000, "approval_status": "pending", "lifecycle_status": "active", "hometown": "Patna", "last_location": "Gaya", "primary_id_type": "aadhaar", "primary_id_number": "123456789012", "emergency_contact_name": "Kin", "emergency_contact_phone": "9800000009"}
+                if params.get("lifecycle_status") == "eq.vacated":
+                    return []
+                return [{"id": "t-1", "owner_id": "own-1", "full_name": "Ravi Kumar", "room_number": "7B", "phone": "9700000001", "tenant_code": "TEN-1", "monthly_rent": 5000, "approval_status": "pending", "lifecycle_status": "active", "vacate_date": "2026-12-31"}]
+            if table == "household_members":
+                return [{"id": "m-1", "tenant_id": "t-1", "full_name": "Co Member", "relation": "Brother", "id_type": "pan", "id_number": "ABCDE1234F", "status": "pending_add", "is_active": True}]
+            if table == "rent_history":
+                return []
+            if table == "payments":
+                return [
+                    {"id": "p-pend", "tenant_id": "t-1", "owner_id": "own-1", "billing_month": "2026-12", "amount_paid": 2000, "payment_method": "cash", "approval_status": "pending", "payment_date": "2026-12-10"},
+                    {"id": "p-app", "tenant_id": "t-1", "owner_id": "own-1", "billing_month": "2026-12", "amount_paid": 3000, "payment_method": "upi", "transaction_id": "UPI1", "approval_status": "approved", "payment_date": "2026-12-05"},
+                ]
+            return []
+
+        async def rpc(self, fn: str, token: str, params: dict):
+            if fn == "get_owner_monthly_summary":
+                return {"totals": {"active_tenants": 1, "total_approved_collected_month": 3000, "total_expected_month": 5000, "total_outstanding": 2000, "total_pending_month": 2000}, "tenants": [], "as_of_ist": "2026-12-23"}
+            if fn == "get_payments_page":
+                return {
+                    "total_count": 2,
+                    "payments": [
+                        {"id": "p-pend", "tenant_id": "t-1", "tenant_name": "Ravi Kumar", "billing_month": "2026-12", "amount_paid": 2000, "payment_method": "cash", "approval_status": "pending", "payment_date": "2026-12-10"},
+                        {"id": "p-app", "tenant_id": "t-1", "tenant_name": "Ravi Kumar", "billing_month": "2026-12", "amount_paid": 3000, "payment_method": "upi", "transaction_id": "UPI1", "approval_status": "approved", "payment_date": "2026-12-05"},
+                    ],
+                }
+            if fn == "get_tenant_ledger":
+                return {"effective_rent_today": 5000, "current_month_approved_paid": 3000, "net_balance_due": 2000, "month_status": "partial", "arrears_prior": 0, "advance_balance": 0}
+            return {}
+
+    def _walk(ctrl):
+        if ctrl is None or isinstance(ctrl, str):
+            return
+        yield ctrl
+        for ch in getattr(ctrl, "controls", None) or []:
+            yield from _walk(ch)
+        yield from _walk(getattr(ctrl, "content", None))
+
+    def _texts(root) -> list[str]:
+        out = []
+        for c in _walk(root):
+            if isinstance(getattr(c, "content", None), str):
+                out.append(c.content)
+        return out
+
+    async def _run():
+        # 1) Previously approved owner who is pending re-approval gets read-only UI with ALL write buttons hidden.
+        ro_owner = {"id": "own-1", "owner_code": "OWN-1", "full_name": "P", "phone": "9800000001", "property_name": "Niwas", "approval_status": "pending", "was_approved": True, "is_active": True}
+        page = _FakePage()
+        state = ui_helpers.AppState(page=page, api=_FakeApi(ro_owner), file_picker=_Ctrl(), url_launcher=_Ctrl(), prefs=_Ctrl(), role="owner", user_id="own-1", access_token="tok", lang="en")
+        for tab in (0, 1, 2):
+            state.owner_tab = tab
+            await owner_views.render_owner_screen(state, from_bg=True if tab > 0 else False)
+            root = page.controls[0]
+            assert any("Waiting for Admin re-approval" in s for s in _texts(root)), f"tab={tab}"
+            write_ctrls = [c for c in _walk(root) if getattr(c, "data", None) == "write"]
+            assert write_ctrls, f"Expected write controls tagged data='write' on tab {tab}"
+            assert all(c.visible is False for c in write_ctrls), f"Visible write control found on tab {tab}"
+            read_btns = [c for c in _walk(root) if isinstance(getattr(c, "content", None), str) and c.content in ("Open", "View Receipt", "Filter / Refresh")]
+            assert all(c.visible is True for c in read_btns)
+
+        # Tenant detail screen (even when tenant is pending/approved) also hides all write controls for read-only owner.
+        await owner_views._render_tenant_detail(state, ro_owner, "t-1")
+        det_root = page.controls[0]
+        assert any("Waiting for Admin re-approval" in s for s in _texts(det_root))
+        det_writes = [c for c in _walk(det_root) if getattr(c, "data", None) == "write"]
+        assert det_writes
+        assert all(c.visible is False for c in det_writes)
+
+        # Add-tenant subview cannot open when read-only.
+        state.extra["owner_subview"] = "add_tenant"
+        await owner_views.render_owner_screen(state, from_bg=True)
+        assert "Tenant Full Name *" not in _texts(page.controls[0])
+
+        # 2) Approved owner keeps write controls visible and no read-only banner.
+        state.extra.clear()
+        state.owner_tab = 0
+        ok_owner = dict(ro_owner, approval_status="approved")
+        state.api = _FakeApi(ok_owner)
+        await owner_views.render_owner_screen(state)
+        ok_root = page.controls[0]
+        assert not any("Waiting for Admin re-approval" in s for s in _texts(ok_root))
+        ok_writes = [c for c in _walk(ok_root) if getattr(c, "data", None) == "write"]
+        assert ok_writes and all(c.visible is True for c in ok_writes)
+
+        # 3) Never-approved owner sees only the waiting card and no tenant records.
+        state.extra.clear()
+        new_owner = {"id": "own-1", "owner_code": "OWN-1", "full_name": "P", "phone": "9800000001", "property_name": "Niwas", "approval_status": "pending", "was_approved": False, "is_active": True}
+        state.api = _FakeApi(new_owner)
+        await owner_views.render_owner_screen(state)
+        wait_texts = _texts(page.controls[0])
+        assert any("waiting for Admin approval" in s for s in wait_texts)
+        assert not any("Ravi Kumar" in s for s in wait_texts)
+
+    asyncio.run(_run())
+
+
+def test_phase4_step1_option_b_auth_and_tenant_ui(monkeypatch):
+    """Phase 4 Step 1: Warm Tonal CSS tokens, h1/aria-current a11y, Sign in wording,
+    amber rent-change banner, and onboarding live-alone choice controls."""
+    import app.main as main_mod
+
+    # 1) Bilingual i18n check: U02 wording ("Sign in") & new Step 1 keys exist in both EN & HI.
+    assert t("login_title", "en") == "Sign in"
+    assert t("login_title", "hi") == "साइन इन करें"
+    for key in ("show_pwd", "hide_pwd", "live_alone_choice", "live_with_others_choice"):
+        assert t(key, "en") != key
+        assert t(key, "hi") != key
+
+    # 2) Styles & JS assets include Option B tokens, focus-visible, safe-area, and Step 1 handlers.
+    css = (BASE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+    for token in ("--bg: #f2f4f7", "--warn: #8a4b00", "--radius: 16px", ".hero-card", ".page-h1", ":focus-visible", "prefers-reduced-motion", "safe-area-inset-bottom", ".choice-pills", ".pwd-toggle"):
+        assert token in css, f"Missing CSS rule/token: {token}"
+
+    js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    assert "data-pwd-toggle" in js
+    assert "data-living-choice" in js
+    assert "alert(" not in js
+
+    # 3) Login page renders <h1> Sign in in EN & HI, password toggles, and /register-owner link.
+    async def _fake_owners():
+        return [{"id": "o1", "owner_code": "OWN-1", "full_name": "Ramesh", "property_name": "Niwas"}]
+
+    monkeypatch.setattr(main_mod, "_fetch_active_owners_for_registration", _fake_owners)
+    c = TestClient(app)
+    for lang_code, expected_h1 in (("en", "Sign in"), ("hi", "साइन इन करें")):
+        c.cookies.set("ks_lang", lang_code)
+        res = c.get("/login")
+        assert res.status_code == 200
+        assert f'<h1 id="signin-heading" class="page-h1">{expected_h1}</h1>' in res.text
+        assert 'data-pwd-toggle="login_credential"' in res.text
+        assert 'data-pwd-toggle="reg_password"' in res.text
+        assert 'for="reg_consent"' in res.text
+        assert "/register-owner" in res.text
+
+    # 4) Tenant dashboard: U03 rent_increase alert uses amber alert-warn (never alert-error),
+    #    bottom-nav has aria-current="page" + icons, and onboarding renders alone/others pills.
+    dash_tpl = (BASE_DIR / "templates" / "tenant" / "dashboard.html").read_text(encoding="utf-8")
+    assert "alert-warn" in dash_tpl
+    assert "alert-error' if n.type == 'rent_increase'" not in dash_tpl
+    assert "<h1 class=\"page-h1\">" in dash_tpl
+
+    onb_tpl = (BASE_DIR / "templates" / "tenant" / "onboarding.html").read_text(encoding="utf-8")
+    assert 'data-living-choice="alone"' in onb_tpl
+    assert 'data-living-choice="others"' in onb_tpl
+    assert '<h1 id="onboarding-heading" class="page-h1">' in onb_tpl
+
+    base_tpl = (BASE_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+    assert 'href="#main-content"' in base_tpl
+    assert 'aria-current="page"' in base_tpl
+
+
+def test_phase4_all_steps_owner_admin_and_android_option_b(monkeypatch):
+    """Phase 4 Steps 2-4: Owner Web, Admin Web, Privacy page, and Android Warm Tonal UI."""
+    from app import main as app_main
+    from app.dependencies import SESSION_COOKIE, encode_signed_cookie
+
+    # Owner & Admin templates all use semantic h1 + Warm Tonal hero/summary/kv-list classes.
+    for rel_path in (
+        "owner/dashboard.html",
+        "owner/approvals.html",
+        "owner/payments.html",
+        "owner/old_tenants.html",
+        "owner/pending_approval.html",
+        "owner/settings.html",
+        "owner/tenant_detail.html",
+        "owner/tenant_form.html",
+        "admin/dashboard.html",
+        "admin/login.html",
+        "admin/owner_form.html",
+        "admin/tenant_form.html",
+        "privacy.html",
+    ):
+        src = (BASE_DIR / "templates" / rel_path).read_text(encoding="utf-8")
+        assert '<h1 ' in src, f"Missing semantic <h1> in {rel_path}"
+
+    # Owner Detail still shows unmasked primary ID and direct /docs/ view links.
+    owner_det = (BASE_DIR / "templates" / "owner" / "tenant_detail.html").read_text(encoding="utf-8")
+    assert "{{ p_num }}" in owner_det
+    assert "data-reveal-ids-btn" not in owner_det
+    assert "alert(" not in owner_det
+
+    # Android UI helpers & i18n reflect Option B Warm Tonal palette & "Sign in".
+    ui_h = (BASE_DIR / "android_app" / "ui_helpers.py").read_text(encoding="utf-8")
+    assert 'BG = "#F2F4F7"' in ui_h
+    assert 'AMBER = "#8A4B00"' in ui_h
+    assert "def hero_card(" in ui_h
+    assert "border_radius=16" in ui_h
+
+    i18n_a = (BASE_DIR / "android_app" / "i18n_app.py").read_text(encoding="utf-8")
+    assert '"login": {"en": "Sign in", "hi": "साइन इन करें"}' in i18n_a
+
+    # Admin dashboard renders Option B hero & summary cleanly in EN & HI.
+    async def fake_rpc(fn, token, params):
+        if fn == "get_admin_dashboard_summary":
+            return {"total_approved_payments_all_time": 25000, "as_of_ist": "2026-12-23"}
+        return {}
+
+    async def fake_select(table, access_token=None, filters=None, single=False, **kwargs):
+        return None if single else []
+
+    monkeypatch.setattr(app_main.db, "rpc", fake_rpc)
+    monkeypatch.setattr(app_main.db, "select", fake_select)
+    adm_cookie = encode_signed_cookie({
+        "access_token": "tok", "refresh_token": "r", "role": "admin",
+        "user_id": "adm-1", "email_verified": True, "expires_at": 9999999999,
+    })
+    c = TestClient(app)
+    c.cookies.set(SESSION_COOKIE, adm_cookie)
+    r_en = c.get("/admin?tab=all")
+    assert r_en.status_code == 200
+    assert '<h1 id="admin-dash-h1" class="page-h1">Platform Overview</h1>' in r_en.text
+    c.cookies.set("ks_lang", "hi")
+    r_hi = c.get("/admin?tab=all")
+    assert r_hi.status_code == 200
+    assert "सिस्टम ओवरव्यू" in r_hi.text

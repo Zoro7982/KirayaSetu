@@ -1,16 +1,21 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card">
-  <h2 class="card-title">{{ t('nav_notifications') }}</h2>
+<div class="page-header">
+  <h1 class="page-h1">{{ t('nav_notifications') }}</h1>
+</div>
+
+<section class="card" aria-label="{{ t('nav_notifications') }}">
   {% if not notifications %}
-    <p class="muted">{{ 'कोई सूचना नहीं है।' if lang == 'hi' else 'No notifications yet.' }}</p>
+    <div class="alert alert-info" style="margin-bottom:0;">
+      {{ 'कोई सूचना नहीं है।' if lang == 'hi' else 'No notifications yet.' }}
+    </div>
   {% endif %}
 
   {% for n in notifications %}
-  <div class="tenant-item" style="border-left: 4px solid {{ '#c5221f' if n.type == 'rent_increase' else '#0f62fe' }};">
+  <div class="tenant-item" style="border-left: 4px solid {{ 'var(--warn)' if n.type == 'rent_increase' else 'var(--primary)' }};">
     <div class="row-between">
-      <div>
+      <div style="min-width:0;">
         <div style="font-weight:800;font-size:16px;">
           {{ n.title_hi if lang == 'hi' else n.title_en }}
           {% if not n.is_read %}<span class="badge badge-pending">{{ 'नई' if lang == 'hi' else 'New' }}</span>{% endif %}
@@ -26,6 +31,6 @@
     </div>
   </div>
   {% endfor %}
-</div>
+</section>
 
 {% endblock %}

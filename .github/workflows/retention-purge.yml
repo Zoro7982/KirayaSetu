@@ -1,0 +1,40 @@
+name: Retention Purge (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Actually delete expired retention data and abandoned uploads (false = dry run)"
+        required: false
+        default: "false"
+        type: boolean
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger retention-purge Edge Function
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          RETENTION_PURGE_SECRET: ${{ secrets.RETENTION_PURGE_SECRET }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          APPLY_PURGE: ${{ inputs.apply }}
+        run: |
+          if [ -z "${SUPABASE_URL}" ]; then
+            echo "SUPABASE_URL secret not configured; skipping live trigger."
+            exit 0
+          fi
+          SECRET_VAL="${RETENTION_PURGE_SECRET:-$SUPABASE_SERVICE_ROLE_KEY}"
+          if [ -z "${SECRET_VAL}" ]; then
+            echo "Neither RETENTION_PURGE_SECRET nor SUPABASE_SERVICE_ROLE_KEY is configured."
+            exit 1
+          fi
+          DRY_RUN="true"
+          if [ "${APPLY_PURGE}" = "true" ]; then
+            DRY_RUN="false"
+          fi
+          curl --fail --silent --show-error -X POST \
+            "${SUPABASE_URL}/functions/v1/retention-purge" \
+            -H "Content-Type: application/json" \
+            -H "x-purge-secret: ${SECRET_VAL}" \
+            -d "{\"dry_run\": ${DRY_RUN}}"

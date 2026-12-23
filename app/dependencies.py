@@ -323,6 +323,46 @@ def normalize_phone(raw: str) -> str:
     return digits
 
 
+APPROVED_PRIMARY_ID_TYPES = (
+    "aadhaar",
+    "voter_id",
+    "pan",
+    "driving_license",
+    "passport",
+    "ration_card",
+)
+PRIVACY_NOTICE_VERSION = "v1"
+
+
+def mask_id_number(raw: Any) -> str:
+    """Mask ID numbers in routine views/lists, matching public.mask_id_number()."""
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    digits = "".join(ch for ch in val if ch.isdigit())
+    if len(digits) == 12 and len("".join(ch for ch in val if ch.isalnum())) == 12:
+        return f"XXXX-XXXX-{digits[-4:]}"
+    if len(val) <= 4:
+        return "*" * len(val)
+    return ("*" * max(4, len(val) - 4)) + val[-4:]
+
+
+def validate_primary_id(id_type: str, raw_number: str) -> tuple[str, str]:
+    """Validate any approved primary ID type without requiring masked Aadhaar (R04)."""
+    clean_type = (id_type or "aadhaar").strip().lower()
+    if clean_type not in APPROVED_PRIMARY_ID_TYPES:
+        raise ValueError("Select a valid approved ID type.")
+    if clean_type == "aadhaar":
+        digits = "".join(ch for ch in (raw_number or "") if ch.isdigit())
+        if len(digits) != 12:
+            raise ValueError("Aadhaar number must be 12 digits.")
+        return clean_type, digits
+    clean_num = " ".join((raw_number or "").strip().split())
+    if len(clean_num) < 4:
+        raise ValueError("Enter a valid ID number (minimum 4 characters).")
+    return clean_type, clean_num
+
+
 def today_ist(now_utc: Optional[datetime] = None) -> date:
     ref = now_utc or datetime.now(timezone.utc)
     if ref.tzinfo is None:

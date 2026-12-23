@@ -27,12 +27,21 @@ from ui_helpers import (
     show_confirm,
     show_reason_dialog,
     show_receipt_dialog,
+    show_reveal_ids_dialog,
     show_snack,
     status_badge,
     text_field,
     wrap_row,
 )
-from validators import current_billing_month, format_inr, normalize_phone, parse_whole_number
+from validators import (
+    APPROVED_PRIMARY_ID_TYPES,
+    current_billing_month,
+    format_inr,
+    mask_id_number,
+    normalize_phone,
+    parse_whole_number,
+    validate_primary_id,
+)
 
 
 async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
@@ -61,7 +70,7 @@ async def _fetch_admin_data(state: AppState) -> Dict[str, Any]:
 
 
 def _sync_admin_bg(state: AppState) -> None:
-    if state.extra.get("admin_syncing"):
+    if state.extra.get("admin_syncing") or state.extra.get("admin_subview") or state.extra.get("admin_form_dirty"):
         return
 
     async def _job() -> None:
@@ -70,6 +79,8 @@ def _sync_admin_bg(state: AppState) -> None:
             fresh = await _fetch_admin_data(state)
             prev = state.extra.get("admin_cache")
             state.extra["admin_cache"] = fresh
+            if state.extra.get("admin_subview") or state.extra.get("admin_form_dirty"):
+                return
             if state.role == "admin" and state.access_token and fresh != prev:
                 await render_admin_screen(state, from_bg=True)
         except Exception:
@@ -86,30 +97,20 @@ def _run_optimistic_admin(
     remote_call: Callable[[], Any],
     success_msg: str,
 ) -> None:
-    cache = state.extra.get("admin_cache")
-    if cache:
-        mutate_cache(cache)
-    show_snack(state, success_msg)
-    state.page.run_task(render_admin_screen, state, True)
-
-    async def _bg() -> None:
+    async def _exec() -> None:
         try:
             await remote_call()
+            state.extra["admin_form_dirty"] = False
             fresh = await _fetch_admin_data(state)
             state.extra["admin_cache"] = fresh
-            if state.role == "admin" and state.access_token:
+            clean_msg = success_msg.replace(" Syncing in background...", "").replace(" Syncing...", "")
+            show_snack(state, clean_msg)
+            if state.role == "admin" and state.access_token and not state.extra.get("admin_subview"):
                 await render_admin_screen(state, from_bg=True)
         except Exception as exc:
             show_api_error(state, exc)
-            try:
-                fresh = await _fetch_admin_data(state)
-                state.extra["admin_cache"] = fresh
-                if state.role == "admin" and state.access_token:
-                    await render_admin_screen(state, from_bg=True)
-            except Exception:
-                pass
 
-    state.page.run_task(_bg)
+    state.page.run_task(_exec)
 
 
 def _confirm_admin_delete_tenant(state: AppState, tid: str, label: str) -> None:
@@ -125,7 +126,7 @@ def _confirm_admin_delete_tenant(state: AppState, tid: str, label: str) -> None:
             state,
             mutate,
             lambda: state.api.invoke("auth-pin", {"action": "admin_delete_tenant", "tenant_id": tid}, state.access_token),
-            "Tenant deleted! Syncing in background...",
+            "Tenant deleted!",
         )
 
     show_confirm(
@@ -156,7 +157,7 @@ def _confirm_deactivate_owner(state: AppState, oid: str, label: str) -> None:
             state,
             mutate,
             lambda: state.api.invoke("auth-pin", {"action": "admin_deactivate_owner", "owner_id": oid}, state.access_token),
-            "Moved Owner & tenants to Non-Active! Syncing...",
+            "Moved Owner & tenants to Non-Active!",
         )
 
     show_confirm(
@@ -182,7 +183,7 @@ def _confirm_perm_delete_owner(state: AppState, oid: str, label: str) -> None:
             state,
             mutate,
             lambda: state.api.invoke("auth-pin", {"action": "admin_delete_owner_permanently", "owner_id": oid}, state.access_token),
-            "Owner & all linked data deleted! Syncing...",
+            "Owner & all linked data deleted!",
         )
 
     show_confirm(
@@ -198,15 +199,22 @@ def _confirm_perm_delete_owner(state: AppState, oid: str, label: str) -> None:
 def _tenant_tile(state: AppState, item: Dict[str, Any], members_by_t: Dict[str, List[Dict[str, Any]]]) -> ft.ExpansionTile:
     mems = members_by_t.get(item["id"], [])
     approved_mems = [m for m in mems if m.get("status") == "approved"]
+    p_type = str(item.get("primary_id_type") or "aadhaar")
+    p_num = str(item.get("primary_id_number") or item.get("aadhaar_number") or "")
+    p_doc = item.get("primary_id_doc_path") or item.get("aadhaar_doc_path")
     detail_controls: List[ft.Control] = [
-        ft.Text(f"Phone: {item.get('phone') or '-'} • Rent: ₹{format_inr(item.get('monthly_rent'))} • Aadhaar: {item.get('aadhaar_number', '-')}", size=12),
+        ft.Text(f"Phone: {item.get('phone') or '-'} • Rent: ₹{format_inr(item.get('monthly_rent'))} • {id_type_label(p_type)}: {mask_id_number(p_num) or '-'}", size=12),
         ft.Text(f"People living in tenant room: {1 + len(approved_mems)}", size=12, weight=ft.FontWeight.W_600),
     ]
-    if item.get("aadhaar_doc_path"):
-        detail_controls.append(ft.OutlinedButton(content="Aadhaar Doc", on_click=lambda _e, p=item["aadhaar_doc_path"]: state.page.run_task(open_doc_url, state, p)))
+    if p_doc:
+        detail_controls.append(ft.OutlinedButton(content="ID Doc", on_click=lambda _e, p=p_doc: state.page.run_task(open_doc_url, state, p)))
     for m in mems:
-        detail_controls.append(ft.Text(f"• {m['full_name']} ({m.get('relation','')}) — {id_type_label(m.get('id_type',''))}: {m.get('id_number','')} [{m.get('status')}]", size=12, color=MUTED))
+        detail_controls.append(ft.Text(f"• {m['full_name']} ({m.get('relation','')}) — {id_type_label(m.get('id_type',''))}: {mask_id_number(m.get('id_number',''))} [{m.get('status')}]", size=12, color=MUTED))
     act_btns: List[ft.Control] = [
+        ft.OutlinedButton(
+            content=t("reveal_ids_btn", state.lang),
+            on_click=lambda _e, tid=item["id"]: state.page.run_task(show_reveal_ids_dialog, state, tid),
+        ),
         ft.OutlinedButton(
             content="Edit Profile",
             on_click=lambda _e, tid=item["id"]: state.extra.update({"admin_subview": ("edit_tenant", tid)}) or state.page.run_task(render_admin_screen, state, True),
@@ -376,7 +384,17 @@ async def _render_admin_tenant_form(
     phone_f = int_field("Mobile (Optional, 10 digits)", value=str(tenant.get("phone") or "") if tenant else "", max_length=10)
     home_f = text_field("Hometown *", value=str(tenant.get("hometown", "")) if tenant else "")
     last_f = text_field("Previous Address *", value=str(tenant.get("last_location", "")) if tenant else "")
-    aad_f = int_field("Aadhaar (12 digits) *", value=str(tenant.get("aadhaar_number", "")) if tenant else "", max_length=12)
+    primary_id_dd = ft.Dropdown(
+        label="Approved ID Type *",
+        value=str(tenant.get("primary_id_type") or "aadhaar") if tenant else "aadhaar",
+        options=[ft.DropdownOption(key=c, text=id_type_label(c)) for c in APPROVED_PRIMARY_ID_TYPES],
+        expand=True,
+    )
+    primary_id_f = text_field(
+        "ID Number *",
+        value=str(tenant.get("primary_id_number") or tenant.get("aadhaar_number") or "") if tenant else "",
+        hint="12 digits for Aadhaar or ID",
+    )
     em_name_f = text_field("Emergency Contact Name *", value=str(tenant.get("emergency_contact_name", "")) if tenant else "")
     em_rel_f = text_field("Emergency Relation", value=str(tenant.get("emergency_contact_relation", "")) if tenant else "")
     em_phone_f = int_field("Emergency Phone (10 digits) *", value=str(tenant.get("emergency_contact_phone", "")) if tenant else "", max_length=10)
@@ -393,13 +411,20 @@ async def _render_admin_tenant_form(
     save_btn = ft.FilledButton(content="Save Tenant", bgcolor=GREEN, color="#FFFFFF")
     body = scroll_col([])
 
+    def _valid_adm_id() -> bool:
+        try:
+            validate_primary_id(str(primary_id_dd.value or "aadhaar"), primary_id_f.value or "")
+            return True
+        except ValueError:
+            return False
+
     def get_rules() -> List[FieldRule]:
         rules = [
             FieldRule("at_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter full name.", "नाम लिखें।"),
             FieldRule("at_phone", phone_f, lambda: not (phone_f.value or "").strip() or len(normalize_phone(phone_f.value or "")) == 10, "If provided, mobile must be 10 digits.", "मोबाइल 10 अंकों का होना चाहिए।"),
             FieldRule("at_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter hometown.", "गृहनगर लिखें।"),
             FieldRule("at_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter previous address.", "पिछला पता लिखें।"),
-            FieldRule("at_aad", aad_f, lambda: len("".join(c for c in (aad_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar.", "12 अंकों का आधार डालें।"),
+            FieldRule("at_aad", primary_id_f, _valid_adm_id, "Enter valid approved ID.", "सही पहचान पत्र नंबर डालें।"),
             FieldRule("at_em_n", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन नाम लिखें।"),
             FieldRule("at_em_p", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency phone.", "आपातकालीन 10 अंकों का नंबर डालें।"),
             FieldRule("at_rent", rent_f, lambda: (rent_f.value or "").strip().isdigit(), "Enter monthly rent.", "मासिक किराया दर्ज करें।"),
@@ -412,13 +437,14 @@ async def _render_admin_tenant_form(
         return rules
 
     v = FormValidator(state, body, save_btn, GREEN, get_rules)
-    v.bind(owner_dd, name_f, phone_f, email_f, home_f, last_f, aad_f, em_name_f, em_phone_f, rent_f, due_f, pwd_f)
+    v.bind(owner_dd, name_f, phone_f, email_f, home_f, last_f, primary_id_dd, primary_id_f, em_name_f, em_phone_f, rent_f, due_f, pwd_f)
     v.refresh(update_page=False)
 
     async def save(_e: ft.ControlEvent) -> None:
         if not await v.validate_and_scroll():
             return
         try:
+            clean_id_type, clean_id_num = validate_primary_id(str(primary_id_dd.value or "aadhaar"), primary_id_f.value or "")
             payload: Dict[str, Any] = {
                 "action": "admin_update_tenant" if is_edit else "admin_create_tenant",
                 "full_name": name_f.value.strip(),
@@ -427,7 +453,9 @@ async def _render_admin_tenant_form(
                 "email": (email_f.value or "").strip().lower(),
                 "hometown": home_f.value.strip(),
                 "last_location": last_f.value.strip(),
-                "aadhaar_number": "".join(c for c in (aad_f.value or "") if c.isdigit()),
+                "primary_id_type": clean_id_type,
+                "primary_id_number": clean_id_num,
+                "aadhaar_number": clean_id_num if clean_id_type == "aadhaar" else "",
                 "emergency_contact_name": em_name_f.value.strip(),
                 "emergency_contact_relation": (em_rel_f.value or "").strip(),
                 "emergency_contact_phone": normalize_phone(em_phone_f.value or ""),
@@ -457,7 +485,7 @@ async def _render_admin_tenant_form(
     form_items: List[ft.Control] = [ft.Text("Edit Tenant" if is_edit else "Create Tenant", size=18, weight=ft.FontWeight.BOLD, color=NAVY)]
     if not is_edit:
         form_items.append(owner_dd)
-    form_items.extend([name_f, room_f, phone_f, email_f, home_f, last_f, aad_f, em_name_f, em_rel_f, em_phone_f, rent_f, due_f, status_dd, pwd_f, save_btn])
+    form_items.extend([name_f, room_f, phone_f, email_f, home_f, last_f, primary_id_dd, primary_id_f, em_name_f, em_rel_f, em_phone_f, rent_f, due_f, status_dd, pwd_f, save_btn])
     items: List[ft.Control] = [card(form_items)]
     if is_edit and members:
         items.append(card([ft.Text(f"Co-Residents ({len(members)})", weight=ft.FontWeight.BOLD), *[ft.Text(f"• {m['full_name']} ({m.get('relation','')})", size=12) for m in members]]))
@@ -522,6 +550,8 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
     t_map: Dict[str, Dict[str, Any]] = {}
     for item in raw_tenants:
         t_map[item["id"]] = item
+        if item.get("lifecycle_status") == "purged":
+            continue
         if item.get("lifecycle_status") == "deleted":
             if str(item.get("restore_until") or "") > now_iso:
                 deleted_tenants.append(item)
@@ -579,20 +609,21 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
             controls.append(
                 card(
                     [
-                        ft.Text(f"Platform Totals ({adm_sum.get('billing_month', '')})", weight=ft.FontWeight.BOLD, size=14, color="#FFFFFF"),
+                        ft.Text(f"Platform Totals ({adm_sum.get('billing_month', '')})", weight=ft.FontWeight.BOLD, size=14, color=NAVY),
+                        ft.Text(f"₹{format_inr(adm_sum.get('total_approved_payments_all_time', 0))}", size=26, weight=ft.FontWeight.BOLD, color=GREEN),
                         ft.Text(
-                            f"Approved All-Time: ₹{format_inr(adm_sum.get('total_approved_payments_all_time', 0))} • Month: ₹{format_inr(adm_sum.get('total_approved_payments_month', 0))}",
+                            f"Approved All-Time • Month: ₹{format_inr(adm_sum.get('total_approved_payments_month', 0))}",
                             size=12,
-                            color="#DCE8FA",
+                            color=NAVY,
                         ),
                         ft.Text(
                             f"Pending: ₹{format_inr(adm_sum.get('total_pending_payments_all_time', 0))} • Reversed: ₹{format_inr(adm_sum.get('total_reversed_payments_all_time', 0))} • {adm_sum.get('as_of_ist', '')} IST",
                             size=11,
-                            color="#B9D1EE",
+                            color=MUTED,
                         ),
                     ],
-                    bgcolor=NAVY,
-                    border_color=NAVY,
+                    bgcolor="#EEF4FF",
+                    border_color="#C7DAFE",
                 )
             )
         search_f = text_field("Search Owner, Tenant, Co-Resident, Room, Phone...", value=str(state.extra.get("admin_q", "")))
@@ -826,7 +857,7 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                     for row in c["tenants"]:
                         if row["id"] == tid:
                             row["approval_status"] = "approved" if dec == "approve" else "rejected"
-                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""}), "Tenant reviewed! Syncing...")
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_tenant", state.access_token, {"p_tenant_id": tid, "p_decision": dec, "p_note": ""}), "Tenant reviewed!")
             controls.append(
                 card(
                     [
@@ -855,7 +886,7 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                             if dec == "approve" and row.get("status") == "pending_remove":
                                 row["is_active"] = False
                             row["status"] = "approved" if dec == "approve" else "rejected"
-                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_reason": ""}), "Co-resident reviewed! Syncing...")
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_member", state.access_token, {"p_member_id": mid, "p_decision": dec, "p_reason": ""}), "Co-resident reviewed!")
             controls.append(
                 card(
                     [
@@ -882,7 +913,7 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                     for row in c["payments"]:
                         if row["id"] == pid:
                             row["approval_status"] = "approved"
-                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""}), "Payment approved! Syncing...")
+                _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "approve", "p_note": ""}), "Payment approved!")
 
             def rej_p(_e: ft.ControlEvent, pid: str = p["id"]) -> None:
                 def on_reason(rs: str) -> None:
@@ -891,7 +922,7 @@ async def render_admin_screen(state: AppState, from_bg: bool = False) -> None:
                             if row["id"] == pid:
                                 row["approval_status"] = "rejected"
                                 row["review_note"] = rs
-                    _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs}), "Payment rejected! Syncing...")
+                    _run_optimistic_admin(state, mutate, lambda: state.api.rpc("owner_review_payment", state.access_token, {"p_payment_id": pid, "p_decision": "reject", "p_note": rs}), "Payment rejected!")
                 show_reason_dialog(state, t("reject", lang), t("reason_required", lang), t("reject", lang), on_reason, danger=True)
 
             p_actions: List[ft.Control] = [

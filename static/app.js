@@ -133,6 +133,8 @@
         ["voter_id", "वोटर आईडी"],
         ["pan", "पैन कार्ड"],
         ["driving_license", "ड्राइविंग लाइसेंस"],
+        ["passport", "पासपोर्ट"],
+        ["ration_card", "राशन कार्ड"],
         ["birth_certificate", "जन्म प्रमाण पत्र"],
         ["school_id", "स्कूल / कॉलेज आईडी"],
         ["other", "अन्य सरकारी पहचान पत्र"]
@@ -150,6 +152,8 @@
         ["voter_id", "Voter ID"],
         ["pan", "PAN Card"],
         ["driving_license", "Driving License"],
+        ["passport", "Passport"],
+        ["ration_card", "Ration Card"],
         ["birth_certificate", "Birth Certificate"],
         ["school_id", "School / College ID"],
         ["other", "Other Govt ID"]
@@ -177,11 +181,13 @@
         if (inp.dataset.boundInt) return;
         inp.dataset.boundInt = "1";
         inp.addEventListener("keydown", function (e) {
+          if (inp.getAttribute("inputmode") !== "numeric" && inp.type !== "number" && inp.type !== "tel") return;
           if (e.key === "." || e.key === "," || e.key === "e" || e.key === "E" || e.key === "+" || e.key === "-") {
             e.preventDefault();
           }
         });
         inp.addEventListener("input", function () {
+          if (inp.getAttribute("inputmode") !== "numeric" && inp.type !== "number" && inp.type !== "tel") return;
           var cleaned = inp.value.replace(/\D/g, "");
           if (inp.value !== cleaned) {
             inp.value = cleaned;
@@ -639,9 +645,10 @@
       if (!targetId) return;
       e.preventDefault();
       var targets = Array.from(document.querySelectorAll('[data-optimistic-id="' + targetId + '"]'));
-      targets.forEach(function (el) { el.style.display = "none"; });
       var lang = document.documentElement.lang === "hi" ? "hi" : "en";
-      showBgToast(lang === "hi" ? "बदलाव सेव हो रहा है..." : "Updated! Syncing in background...", false);
+      var buttons = Array.from(form.querySelectorAll('button[type="submit"], button:not([type])'));
+      buttons.forEach(function (b) { b.disabled = true; });
+      showBgToast(lang === "hi" ? "सर्वर पर सहेजा जा रहा है..." : "Saving...", false);
 
       var fd;
       try {
@@ -662,13 +669,14 @@
         var ct = (res.headers.get("content-type") || "").toLowerCase();
         var data = ct.indexOf("application/json") !== -1 ? await res.json().catch(function () { return null; }) : null;
         if (!res.ok || (data && data.ok === false)) {
-          throw new Error((data && (data.error || data.message)) || "Sync failed");
+          throw new Error((data && (data.error || data.message)) || "Request failed");
         }
-        showBgToast((data && data.message) || (lang === "hi" ? "सर्वर से सिंक पूरा हुआ!" : "Synced!"), false);
+        targets.forEach(function (el) { el.style.display = "none"; });
+        showBgToast((data && data.message) || (lang === "hi" ? "सहेजा गया!" : "Saved!"), false);
       }).catch(function (err) {
-        targets.forEach(function (el) { el.style.display = ""; });
-        var fallback = lang === "hi" ? "सिंक विफल रहा। कृपया पुनः प्रयास करें।" : "Sync failed. Please retry.";
-        showBgToast((err && err.message && err.message !== "Sync failed") ? err.message : fallback, true);
+        buttons.forEach(function (b) { b.disabled = false; });
+        var fallback = lang === "hi" ? "अनुरोध विफल रहा। कृपया पुनः प्रयास करें।" : "Action failed. Please retry.";
+        showBgToast((err && err.message && err.message !== "Request failed") ? err.message : fallback, true);
       });
     });
   });
@@ -739,4 +747,109 @@
     syncGoogleRole();
     gRoleSel.addEventListener("change", syncGoogleRole);
   }
+
+  // 12. R04 Approved ID Type Toggle (Aadhaar 12 digits vs Other ID >= 4 chars)
+  document.querySelectorAll("select[data-primary-id-select]").forEach(function (sel) {
+    var targetId = sel.getAttribute("data-primary-id-select");
+    var inp = targetId ? document.getElementById(targetId) : null;
+    if (!inp) return;
+    function syncPrimaryIdInput() {
+      if (sel.value === "aadhaar") {
+        inp.setAttribute("inputmode", "numeric");
+        inp.setAttribute("pattern", "[0-9]{12}");
+        inp.setAttribute("maxlength", "12");
+        inp.removeAttribute("minlength");
+        inp.value = inp.value.replace(/\D/g, "").slice(0, 12);
+      } else {
+        inp.setAttribute("inputmode", "text");
+        inp.removeAttribute("pattern");
+        inp.removeAttribute("maxlength");
+        inp.setAttribute("minlength", "4");
+      }
+      if (inp.form) updateFormSubmitState(inp.form);
+    }
+    inp.addEventListener("input", function () {
+      if (sel.value === "aadhaar") {
+        var digits = inp.value.replace(/\D/g, "").slice(0, 12);
+        if (inp.value !== digits) inp.value = digits;
+      }
+    });
+    syncPrimaryIdInput();
+    sel.addEventListener("change", syncPrimaryIdInput);
+  });
+
+  // 13. J01 / D10 Explicit Reveal Full ID Numbers on Authorized Detail Views
+  document.querySelectorAll("button[data-reveal-ids-btn]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var key = btn.getAttribute("data-reveal-ids-btn");
+      var url = btn.getAttribute("data-reveal-url");
+      var out = document.querySelector('[data-reveal-output="' + key + '"]');
+      if (!url || !out) return;
+      btn.disabled = true;
+      fetch(url, {
+        method: "POST",
+        headers: { "X-Requested-With": "fetch" },
+        credentials: "same-origin",
+      }).then(async function (res) {
+        var data = await res.json().catch(function () { return null; });
+        if (!res.ok || !data || data.ok === false) {
+          throw new Error((data && data.error) || "Unable to reveal IDs");
+        }
+        var lines = [];
+        lines.push((data.primary_id_type || "ID").toUpperCase() + ": " + (data.primary_id_number || data.aadhaar_number || "-"));
+        if (data.secondary_id_number) {
+          lines.push((data.secondary_id_type || "Secondary ID") + ": " + data.secondary_id_number);
+        }
+        if (Array.isArray(data.members) && data.members.length > 0) {
+          data.members.forEach(function (m) {
+            lines.push((m.full_name || "Member") + " (" + (m.id_type || "ID") + "): " + (m.id_number || "-"));
+          });
+        }
+        out.textContent = lines.join(" | ");
+        out.style.display = "block";
+      }).catch(function (err) {
+        btn.disabled = false;
+        showBgToast((err && err.message) || "Unable to reveal IDs", true);
+      });
+    });
+  });
+
+  // 14. Phase 4 Step 1: Accessible Password Show/Hide Toggle
+  document.querySelectorAll("button[data-pwd-toggle]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var targetId = btn.getAttribute("data-pwd-toggle");
+      var inp = targetId ? document.getElementById(targetId) : null;
+      if (!inp) return;
+      var showing = inp.type === "text";
+      inp.type = showing ? "password" : "text";
+      var showLabel = btn.getAttribute("data-show-label") || "Show";
+      var hideLabel = btn.getAttribute("data-hide-label") || "Hide";
+      btn.textContent = showing ? showLabel : hideLabel;
+      btn.setAttribute("aria-pressed", showing ? "false" : "true");
+    });
+  });
+
+  // 15. Phase 4 Step 1: Onboarding "I live alone" vs "Others live with me" choice pills
+  document.querySelectorAll("[data-living-choice]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var group = btn.closest("[data-living-group]");
+      var inputId = group ? group.getAttribute("data-living-group") : "";
+      var numInput = inputId ? document.getElementById(inputId) : null;
+      if (!numInput) return;
+      var mode = btn.getAttribute("data-living-choice");
+      group.querySelectorAll("[data-living-choice]").forEach(function (other) {
+        other.classList.toggle("active", other === btn);
+        other.setAttribute("aria-pressed", other === btn ? "true" : "false");
+      });
+      if (mode === "alone") {
+        numInput.value = "0";
+      } else if ((parseInt(numInput.value || "0", 10) || 0) < 1) {
+        numInput.value = "1";
+      }
+      numInput.dispatchEvent(new Event("input", { bubbles: true }));
+      if (mode === "others") {
+        numInput.focus();
+      }
+    });
+  });
 })();

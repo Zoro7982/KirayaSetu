@@ -28,20 +28,26 @@ from ui_helpers import (
     scroll_col,
     show_api_error,
     show_confirm,
+    show_privacy_dialog,
     show_receipt_dialog,
+    show_reveal_ids_dialog,
     show_snack,
     status_badge,
     text_field,
     wrap_row,
 )
 from validators import (
+    APPROVED_PRIMARY_ID_TYPES,
+    PRIVACY_NOTICE_VERSION,
     can_edit_payment,
     current_billing_month,
     format_inr,
+    mask_id_number,
     normalize_phone,
     parse_whole_number,
     payment_seconds_remaining,
     today_ist_iso,
+    validate_primary_id,
 )
 
 
@@ -149,11 +155,19 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
     room_f = text_field(t("room_number", lang))
     home_f = text_field(t("hometown", lang) + " *")
     last_f = text_field(t("last_location", lang) + " *")
-    aadhaar_f = int_field(t("aadhaar", lang) + " *", max_length=12)
+    primary_id_dd = ft.Dropdown(
+        label=t("primary_id_type", lang),
+        value="aadhaar",
+        options=[ft.DropdownOption(key=c, text=id_type_label(c)) for c in APPROVED_PRIMARY_ID_TYPES],
+        expand=True,
+    )
+    primary_id_f = text_field(t("primary_id_number", lang), hint="12 digits for Aadhaar or ID")
     aadhaar_doc = PickedDoc()
     aadhaar_lbl = ft.Text("Required JPG/PDF <= 2 MB" if lang == "en" else "अनिवार्य JPG/PDF (अधिकतम 2 MB)", size=12, color=MUTED)
     v_ref: Dict[str, Any] = {}
-    aadhaar_box = file_upload_box(state, t("pick_aadhaar", lang) + " *", aadhaar_doc, aadhaar_lbl, v_ref)
+    aadhaar_box = file_upload_box(state, t("primary_id_upload", lang) + " *", aadhaar_doc, aadhaar_lbl, v_ref)
+    consent_cb = ft.Checkbox(label=t("privacy_consent_label", lang), value=False)
+    idem_key = uuid.uuid4().hex
 
     sec_dd = ft.Dropdown(
         label=t("sec_id_type", lang),
@@ -201,9 +215,13 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
                 value="aadhaar",
                 options=[
                     ft.DropdownOption(key="aadhaar", text="Aadhaar"),
-                    ft.DropdownOption(key="pan", text="PAN Card"),
                     ft.DropdownOption(key="voter_id", text="Voter ID"),
+                    ft.DropdownOption(key="pan", text="PAN Card"),
+                    ft.DropdownOption(key="driving_license", text="Driving License"),
+                    ft.DropdownOption(key="passport", text="Passport"),
+                    ft.DropdownOption(key="ration_card", text="Ration Card"),
                     ft.DropdownOption(key="school_id", text="School/College ID"),
+                    ft.DropdownOption(key="other", text="Other Govt ID"),
                 ],
                 expand=True,
             )
@@ -239,16 +257,24 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
     submit_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF", expand=True)
     body = scroll_col([])
 
+    def _valid_primary_id() -> bool:
+        try:
+            validate_primary_id(str(primary_id_dd.value or "aadhaar"), primary_id_f.value or "")
+            return True
+        except ValueError:
+            return False
+
     def get_rules() -> List[FieldRule]:
         rules = [
             FieldRule("ob_name", name_f, lambda: bool((name_f.value or "").strip()), "Enter your full name.", "अपना पूरा नाम लिखें।"),
             FieldRule("ob_home", home_f, lambda: bool((home_f.value or "").strip()), "Enter your hometown.", "अपना गृहनगर लिखें।"),
             FieldRule("ob_last", last_f, lambda: bool((last_f.value or "").strip()), "Enter your previous address.", "पिछला पता लिखें।"),
-            FieldRule("ob_aadhaar", aadhaar_f, lambda: len("".join(c for c in (aadhaar_f.value or "") if c.isdigit())) == 12, "Enter 12-digit Aadhaar number.", "12 अंकों का आधार नंबर डालें।"),
-            FieldRule("ob_aadhaar_doc", aadhaar_box, lambda: bool(aadhaar_doc.data), "Upload Aadhaar card (JPG/PDF, max 2 MB).", "आधार कार्ड अपलोड करें (JPG/PDF, अधिकतम 2 MB)।", status_label=aadhaar_lbl),
+            FieldRule("ob_aadhaar", primary_id_f, _valid_primary_id, "Enter valid ID (12 digits for Aadhaar, or 4+ chars).", "सही पहचान पत्र नंबर डालें (आधार 12 अंक, या 4+ अक्षर)।"),
+            FieldRule("ob_aadhaar_doc", aadhaar_box, lambda: bool(aadhaar_doc.data), "Upload approved ID card (JPG/PDF, max 2 MB).", "पहचान पत्र अपलोड करें (JPG/PDF, अधिकतम 2 MB)।", status_label=aadhaar_lbl),
             FieldRule("ob_em_name", em_name_f, lambda: bool((em_name_f.value or "").strip()), "Enter emergency contact name.", "आपातकालीन संपर्क का नाम लिखें।"),
             FieldRule("ob_em_phone", em_phone_f, lambda: len(normalize_phone(em_phone_f.value or "")) == 10, "Enter 10-digit emergency mobile number.", "आपातकालीन 10 अंकों का नंबर डालें।"),
             FieldRule("ob_count", count_f, lambda: (count_f.value or "").strip().isdigit() and len(cores_slots) == min(20, max(0, int((count_f.value or "").strip()))), "Enter number of people living with you (0 or more).", "साथ रहने वालों की संख्या डालें (0 या अधिक)।"),
+            FieldRule("ob_consent", consent_cb, lambda: bool(consent_cb.value), "Accept Privacy & Data Consent notice.", "गोपनीयता सहमति स्वीकार करें।"),
         ]
         for idx, slot in enumerate(cores_slots):
             rules.extend(
@@ -263,7 +289,7 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
 
     validator = FormValidator(state, body, submit_btn, GREEN, get_rules)
     v_ref["v"] = validator
-    validator.bind(name_f, home_f, last_f, aadhaar_f, em_name_f, em_phone_f, count_f)
+    validator.bind(name_f, home_f, last_f, primary_id_dd, primary_id_f, em_name_f, em_phone_f, count_f, consent_cb)
     validator.refresh(update_page=False)
 
     async def submit(e: ft.ControlEvent) -> None:
@@ -272,7 +298,7 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             return
         if not await validator.validate_and_scroll():
             return
-        aad = "".join(c for c in (aadhaar_f.value or "") if c.isdigit())
+        clean_id_type, clean_id_num = validate_primary_id(str(primary_id_dd.value or "aadhaar"), primary_id_f.value or "")
         em_p = normalize_phone(em_phone_f.value or "")
         for idx, slot in enumerate(cores_slots):
             if (slot["age"].value or "").strip():
@@ -284,65 +310,70 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
 
         busy.visible = True
         state.page.update()
+        staged_paths: List[str] = []
+        committed = False
         try:
             raw_auth_email = str(auth_user.get("email") or "").strip().lower()
             real_email = raw_auth_email if (raw_auth_email and not raw_auth_email.endswith("@kirayasetu.in")) else (state.email or None)
-            email_ok = bool(state.email_verified or (auth_user.get("email_confirmed_at") and real_email))
-            inserted = await state.api.insert(
-                "tenants",
-                state.access_token,
-                {
-                    "owner_id": owner["id"],
-                    "auth_user_id": state.user_id,
-                    "is_literate": True,
-                    "created_by_owner": False,
-                    "full_name": (name_f.value or "").strip(),
-                    "room_number": (room_f.value or "").strip(),
-                    "phone": normalize_phone(str(meta.get("phone", ""))),
-                    "email": real_email,
-                    "email_verified": email_ok,
-                    "hometown": (home_f.value or "").strip(),
-                    "last_location": (last_f.value or "").strip(),
-                    "aadhaar_number": aad,
-                    "secondary_id_type": sec_dd.value or None,
-                    "secondary_id_number": (sec_num_f.value or "").strip(),
-                    "emergency_contact_name": (em_name_f.value or "").strip(),
-                    "emergency_contact_relation": (em_rel_f.value or "").strip(),
-                    "emergency_contact_phone": em_p,
-                    "approval_status": "pending",
-                    "move_in_date": today_ist_iso(),
-                },
-            )
-            tid = inserted["id"]
-            a_path = await state.api.upload_file(f"{tid}/aadhaar_{uuid.uuid4().hex[:8]}.{aadhaar_doc.ext}", state.access_token, aadhaar_doc.data, aadhaar_doc.content_type)
-            updates: Dict[str, Any] = {"aadhaar_doc_path": a_path}
+            stage_prefix = f"staging/{state.user_id}/{idem_key}"
+            p_path = await state.api.upload_file(f"{stage_prefix}/primary_{uuid.uuid4().hex[:8]}.{aadhaar_doc.ext}", state.access_token, aadhaar_doc.data, aadhaar_doc.content_type)
+            staged_paths.append(p_path)
+            s_path: Optional[str] = None
             if sec_doc.data:
-                s_path = await state.api.upload_file(f"{tid}/secondary_{uuid.uuid4().hex[:8]}.{sec_doc.ext}", state.access_token, sec_doc.data, sec_doc.content_type)
-                updates["secondary_id_doc_path"] = s_path
-            await state.api.update("tenants", state.access_token, {"id": f"eq.{tid}"}, updates)
+                s_path = await state.api.upload_file(f"{stage_prefix}/secondary_{uuid.uuid4().hex[:8]}.{sec_doc.ext}", state.access_token, sec_doc.data, sec_doc.content_type)
+                staged_paths.append(s_path)
 
-            for slot in cores_slots:
-                m_path = await state.api.upload_file(f"{tid}/member_{uuid.uuid4().hex[:8]}.{slot['doc'].ext}", state.access_token, slot["doc"].data, slot["doc"].content_type)
+            staged_members: List[Dict[str, Any]] = []
+            for idx, slot in enumerate(cores_slots):
+                m_path = await state.api.upload_file(f"{stage_prefix}/member_{idx}_{uuid.uuid4().hex[:8]}.{slot['doc'].ext}", state.access_token, slot["doc"].data, slot["doc"].content_type)
+                staged_paths.append(m_path)
                 age_val = int(slot["age"].value.strip()) if (slot["age"].value or "").strip() else None
-                await state.api.insert(
-                    "household_members",
-                    state.access_token,
+                staged_members.append(
                     {
-                        "tenant_id": tid,
                         "full_name": slot["name"].value.strip(),
                         "relation": slot["rel"].value.strip(),
                         "age": age_val,
                         "id_type": slot["id_type"].value,
                         "id_number": slot["id_num"].value.strip(),
                         "id_doc_path": m_path,
-                        "status": "pending_add",
-                        "requested_by": state.user_id,
-                    },
+                    }
                 )
+
+            await state.api.rpc(
+                "submit_tenant_onboarding_atomic",
+                state.access_token,
+                {
+                    "p_owner_id": owner["id"],
+                    "p_full_name": (name_f.value or "").strip(),
+                    "p_room_number": (room_f.value or "").strip(),
+                    "p_phone": normalize_phone(str(meta.get("phone", ""))) or None,
+                    "p_email": real_email,
+                    "p_hometown": (home_f.value or "").strip(),
+                    "p_last_location": (last_f.value or "").strip(),
+                    "p_primary_id_type": clean_id_type,
+                    "p_primary_id_number": clean_id_num,
+                    "p_primary_id_doc_path": p_path,
+                    "p_secondary_id_type": sec_dd.value or None,
+                    "p_secondary_id_number": (sec_num_f.value or "").strip(),
+                    "p_secondary_id_doc_path": s_path,
+                    "p_emergency_contact_name": (em_name_f.value or "").strip(),
+                    "p_emergency_contact_relation": (em_rel_f.value or "").strip(),
+                    "p_emergency_contact_phone": em_p,
+                    "p_preferred_language": lang,
+                    "p_co_residents": staged_members,
+                    "p_consent_accepted": True,
+                    "p_privacy_notice_version": PRIVACY_NOTICE_VERSION,
+                    "p_idempotency_key": idem_key,
+                },
+            )
+            committed = True
+            state.extra.pop("tenant_cache", None)
             show_snack(state, "Profile submitted! Sent to Owner for approval.")
             if state.render_fn:
                 await state.render_fn()
         except Exception as exc:
+            if not committed and staged_paths:
+                await state.api.delete_files(staged_paths, state.access_token)
             busy.visible = False
             state.page.update()
             show_api_error(state, exc)
@@ -355,7 +386,8 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             room_f,
             home_f,
             last_f,
-            aadhaar_f,
+            primary_id_dd,
+            primary_id_f,
             aadhaar_box,
             sec_dd,
             sec_num_f,
@@ -368,6 +400,8 @@ async def _render_onboarding(state: AppState, owner: Optional[Dict[str, Any]]) -
             ft.Divider(height=8),
             count_f,
             cores_col,
+            consent_cb,
+            ft.TextButton(content=ft.Text(t("privacy_policy", lang), size=12, color=BLUE), on_click=lambda _: show_privacy_dialog(state)),
             busy,
             submit_btn,
         ]
@@ -415,7 +449,7 @@ async def _fetch_tenant_data(state: AppState) -> Dict[str, Any]:
 
 
 def _sync_tenant_bg(state: AppState) -> None:
-    if state.extra.get("tenant_syncing"):
+    if state.extra.get("tenant_syncing") or state.extra.get("tenant_form_dirty"):
         return
 
     async def _job() -> None:
@@ -424,6 +458,8 @@ def _sync_tenant_bg(state: AppState) -> None:
             fresh = await _fetch_tenant_data(state)
             prev = state.extra.get("tenant_cache")
             state.extra["tenant_cache"] = fresh
+            if state.extra.get("tenant_form_dirty") or not fresh.get("tenant"):
+                return
             if state.role == "tenant" and state.access_token and fresh != prev:
                 await render_tenant_screen(state, from_bg=True)
         except Exception:
@@ -440,30 +476,20 @@ def _run_optimistic_tenant(
     remote_call: Callable[[], Any],
     success_msg: str,
 ) -> None:
-    cache = state.extra.get("tenant_cache")
-    if cache:
-        mutate_cache(cache)
-    show_snack(state, success_msg)
-    state.page.run_task(render_tenant_screen, state, True)
-
-    async def _bg() -> None:
+    async def _exec() -> None:
         try:
             await remote_call()
+            state.extra["tenant_form_dirty"] = False
             fresh = await _fetch_tenant_data(state)
             state.extra["tenant_cache"] = fresh
+            clean_msg = success_msg.replace(" Syncing...", "")
+            show_snack(state, clean_msg)
             if state.role == "tenant" and state.access_token:
                 await render_tenant_screen(state, from_bg=True)
         except Exception as exc:
             show_api_error(state, exc)
-            try:
-                fresh = await _fetch_tenant_data(state)
-                state.extra["tenant_cache"] = fresh
-                if state.role == "tenant" and state.access_token:
-                    await render_tenant_screen(state, from_bg=True)
-            except Exception:
-                pass
 
-    state.page.run_task(_bg)
+    state.page.run_task(_exec)
 
 
 async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
@@ -544,29 +570,43 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
         if is_ov:
             home_badges.append(status_badge("overdue", lang))
         rent_disp = f"₹{format_inr(curr_rent)}" if curr_rent > 0 else t("rent_not_set", lang)
-        home_items: List[ft.Control] = [
-            wrap_row(home_badges),
-            ft.Text(f"{t('monthly_rent', lang)}: {rent_disp}  •  Approved ({month}): ₹{format_inr(paid_this_month)}", size=14, weight=ft.FontWeight.W_600, color=GREEN),
-        ]
-        if arrears_prior > 0:
-            home_items.append(ft.Text(f"{t('arrears_prior', lang)}: ₹{format_inr(arrears_prior)}", size=12, color=RED, weight=ft.FontWeight.BOLD))
-        if net_due > 0 and m_status != "rent_not_set":
-            home_items.append(ft.Text(f"{t('net_balance_due', lang)}: ₹{format_inr(net_due)}", size=13, color=RED, weight=ft.FontWeight.BOLD))
+        hero_items: List[ft.Control] = [wrap_row(home_badges)]
+        if m_status == "rent_not_set":
+            hero_items.append(status_badge("rent_not_set", lang))
+        elif net_due > 0:
+            hero_items.append(ft.Text(f"{t('net_balance_due', lang)} ({month})", size=12, weight=ft.FontWeight.BOLD, color=BLUE))
+            hero_items.append(ft.Text(f"₹{format_inr(net_due)}", size=28, weight=ft.FontWeight.BOLD, color=NAVY))
         elif adv_bal > 0:
-            home_items.append(ft.Text(f"{t('advance', lang)}: ₹{format_inr(adv_bal)}", size=12, color=GREEN, weight=ft.FontWeight.BOLD))
+            hero_items.append(ft.Text(f"{t('advance', lang)} ({month})", size=12, weight=ft.FontWeight.BOLD, color=GREEN))
+            hero_items.append(ft.Text(f"₹{format_inr(adv_bal)}", size=28, weight=ft.FontWeight.BOLD, color=GREEN))
+        else:
+            hero_items.append(ft.Text(f"{t('monthly_rent', lang)} ({month})", size=12, weight=ft.FontWeight.BOLD, color=BLUE))
+            hero_items.append(ft.Text(f"₹{format_inr(curr_rent)}", size=28, weight=ft.FontWeight.BOLD, color=NAVY))
+        hero_items.append(ft.Text(f"{t('monthly_rent', lang)}: {rent_disp}  •  Approved ({month}): ₹{format_inr(paid_this_month)}", size=13, weight=ft.FontWeight.W_600, color=GREEN))
+        if arrears_prior > 0:
+            hero_items.append(ft.Text(f"{t('arrears_prior', lang)}: ₹{format_inr(arrears_prior)}", size=12, color=RED, weight=ft.FontWeight.BOLD))
         if pending_cash > 0:
-            home_items.append(ft.Text(f"{t('pending_approval_amt', lang)}: ₹{format_inr(pending_cash)}", size=12, color=AMBER))
+            hero_items.append(ft.Text(f"{t('pending_approval_amt', lang)}: ₹{format_inr(pending_cash)}", size=12, color=AMBER, weight=ft.FontWeight.BOLD))
         if ledger.get("scheduled_rent_change"):
             sc = ledger["scheduled_rent_change"]
-            home_items.append(ft.Text(f"Scheduled from {sc['effective_from']}: ₹{format_inr(sc['new_rent'])}", size=12, color=BLUE, weight=ft.FontWeight.BOLD))
-        home_items.extend([
-            ft.Text(f"Updated (IST): {as_of_str}", size=11, color=MUTED),
-            ft.Divider(height=8),
+            hero_items.append(ft.Text(f"Scheduled from {sc['effective_from']}: ₹{format_inr(sc['new_rent'])}", size=12, color=BLUE, weight=ft.FontWeight.BOLD))
+        hero_items.append(ft.Text(f"Updated (IST): {as_of_str}", size=11, color=MUTED))
+        controls.append(card(hero_items, bgcolor="#EEF4FF", border_color="#C7DAFE"))
+
+        p_type = str(tenant.get("primary_id_type") or "aadhaar")
+        p_num = str(tenant.get("primary_id_number") or tenant.get("aadhaar_number") or "-")
+        home_items: List[ft.Control] = [
             ft.Text(f"{t('hometown', lang)}: {tenant.get('hometown', '-')}", size=13),
             ft.Text(f"{t('last_location', lang)}: {tenant.get('last_location', '-')}", size=13),
-            ft.Text(f"Aadhaar: {tenant.get('aadhaar_number', '-')}", size=13),
+            ft.Text(f"{id_type_label(p_type)}: {mask_id_number(p_num) or '-'}", size=13),
             ft.Text(f"Emergency: {tenant.get('emergency_contact_name', '-')} ({tenant.get('emergency_contact_phone', '-')})", size=13),
-        ])
+            wrap_row(
+                [
+                    ft.OutlinedButton(content=t("reveal_ids_btn", lang), on_click=lambda _: state.page.run_task(show_reveal_ids_dialog, state, tid)),
+                    ft.TextButton(content=t("privacy_policy", lang), on_click=lambda _: show_privacy_dialog(state)),
+                ]
+            ),
+        ]
         controls.append(card(home_items))
 
         # Room Vacate Notice card (only after profile approval)
@@ -589,7 +629,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                         state,
                         mutate,
                         lambda: state.api.rpc("cancel_vacate_notice", state.access_token, {"p_tenant_id": tid}),
-                        "Vacate notice cancelled! Syncing...",
+                        "Vacate notice cancelled!",
                     )
 
                 vac_items.append(ft.OutlinedButton(content=t("cancel_vacate", lang), on_click=cancel_vac))
@@ -617,7 +657,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                         state,
                         mutate,
                         lambda: state.api.rpc("set_vacate_notice", state.access_token, {"p_tenant_id": tid, "p_vacate_date": d_val, "p_reason": r_val}),
-                        "Vacate notice sent! Syncing...",
+                        "Vacate notice sent!",
                     )
 
                 vac_btn.on_click = set_vac
@@ -716,7 +756,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                     state,
                     mutate,
                     lambda: state.api.update("household_members", state.access_token, {"id": f"eq.{mid}"}, {"status": "pending_remove", "requested_by": state.user_id}),
-                    "Removal request sent! Syncing...",
+                    "Removal request sent!",
                 )
 
             btns: List[ft.Control] = []
@@ -729,7 +769,7 @@ async def render_tenant_screen(state: AppState, from_bg: bool = False) -> None:
                 card(
                     [
                         wrap_row([ft.Text(m["full_name"], weight=ft.FontWeight.BOLD, size=15), status_badge(m.get("status", "pending"))]),
-                        ft.Text(f"{m.get('relation', '')} • {id_type_label(m.get('id_type', ''))}: {m.get('id_number', '')}", size=13, color=MUTED),
+                        ft.Text(f"{m.get('relation', '')} • {id_type_label(m.get('id_type', ''))}: {mask_id_number(m.get('id_number', ''))}", size=13, color=MUTED),
                         wrap_row(btns) if btns else ft.Container(height=0),
                     ]
                 )

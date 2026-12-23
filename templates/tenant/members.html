@@ -1,43 +1,32 @@
 {% extends "base.html" %}
 {% block content %}
 
-{% if owner %}
-<div class="owner-approval-box">
-  <div class="row-between">
-    <div>
-      <span class="badge badge-pending">{{ t('subject_to_approval_badge') }}</span>
-      <div style="margin-top:6px;font-weight:700;">
-        {{ t('owner_name_label') }}: {{ owner.full_name }}
-      </div>
-      <div class="muted">{{ t('owner_approval_help') }}</div>
-    </div>
-    <div style="text-align:right;">
-      <div class="owner-id-chip">{{ t('owner_id_label') }}: {{ owner.owner_code }}</div>
-      <div style="margin-top:6px;">
-        <a href="tel:{{ owner.phone }}" class="btn btn-primary btn-sm">{{ t('owner_contact_label') }}: {{ owner.phone }}</a>
-      </div>
-    </div>
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">{{ t('people_living_with_you') }} ({{ members|length }})</h1>
+    <p class="page-subtitle">
+      {{ 'जब कोई नया व्यक्ति साथ रहने आए या किसी सदस्य की जानकारी बदलनी हो, तो यहाँ से भेजें। मालिक की मंज़ूरी के बाद यह अपडेट होगा।' if lang == 'hi' else 'Add or update people living with you. Additions, edits, and removals require Owner approval.' }}
+    </p>
   </div>
 </div>
-{% endif %}
 
-<div class="card">
-  <h2 class="card-title">{{ t('people_living_with_you') }} ({{ members|length }})</h2>
-  <p class="muted">
-    {{ 'जब कोई नया व्यक्ति साथ रहने आए या किसी सदस्य की जानकारी बदलनी हो, तो यहाँ से भेजें। मालिक की मंज़ूरी के बाद यह अपडेट होगा।' if lang == 'hi' else 'Add or edit people living with you here. All additions and edits require Owner approval.' }}
-  </p>
-
+<!-- Current Co-Residents List First -->
+<section class="card" aria-labelledby="members-list-heading">
+  <h2 id="members-list-heading" class="section-h2">{{ 'पंजीकृत सह-निवासी' if lang == 'hi' else 'Registered Co-Residents' }}</h2>
   {% if not members %}
-    <p class="muted">{{ 'अभी कोई अन्य सदस्य दर्ज नहीं है।' if lang == 'hi' else 'No co-residents added yet.' }}</p>
+    <div class="alert alert-info" style="margin-bottom:0;">
+      {{ 'अभी कोई अन्य सदस्य दर्ज नहीं है।' if lang == 'hi' else 'No co-residents added yet. Use the form below to add someone living with you.' }}
+    </div>
   {% endif %}
 
   {% for m in members %}
   <div class="tenant-item">
     <div class="row-between">
       <div>
-        <strong style="font-size:17px;">{{ m.full_name }}</strong> ({{ m.relation }}{% if m.age %}, {{ m.age }} yrs{% endif %})
-        <div class="muted">
-          {{ id_type_label(m.id_type) }}: <strong>{{ m.id_number }}</strong>
+        <strong style="font-size:16px;">{{ m.full_name }}</strong>
+        <span class="muted">({{ m.relation }}{% if m.age %}, {{ m.age }} yrs{% endif %})</span>
+        <div class="muted" style="font-size:13px;margin-top:4px;">
+          {{ id_type_label(m.id_type) }}: <strong>{{ mask_id(m.id_number) }}</strong>
           {% if m.id_doc_path %} &bull; <a href="/docs/{{ m.id_doc_path }}" target="_blank">{{ t('view_doc') }}</a>{% endif %}
         </div>
         {% if m.rejection_reason %}
@@ -50,39 +39,39 @@
     </div>
 
     {% if m.status == 'approved' %}
-    <details style="margin-top:10px;">
-      <summary style="cursor:pointer;font-weight:700;color:#0f62fe;">{{ t('edit') }} / {{ t('request_remove') }}</summary>
+    <details class="details-card" style="margin-top:10px;margin-bottom:0;">
+      <summary>{{ t('edit') }} / {{ t('request_remove') }}</summary>
       <form method="post" action="/tenant/members/{{ m.id }}/edit" enctype="multipart/form-data" data-compress-uploads="1" style="margin-top:10px;">
         <div class="grid-3">
           <div class="form-group">
-            <label>{{ t('person_name') }} *</label>
-            <input name="full_name" type="text" required value="{{ m.full_name }}">
+            <label for="me_name_{{ m.id }}">{{ t('person_name') }} *</label>
+            <input id="me_name_{{ m.id }}" name="full_name" type="text" required value="{{ m.full_name }}">
           </div>
           <div class="form-group">
-            <label>{{ t('relation') }} *</label>
-            <input name="relation" type="text" required value="{{ m.relation }}">
+            <label for="me_rel_{{ m.id }}">{{ t('relation') }} *</label>
+            <input id="me_rel_{{ m.id }}" name="relation" type="text" required value="{{ m.relation }}">
           </div>
           <div class="form-group">
-            <label>{{ t('age') }}</label>
-            <input name="age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" value="{{ m.age or '' }}">
+            <label for="me_age_{{ m.id }}">{{ t('age') }}</label>
+            <input id="me_age_{{ m.id }}" name="age" type="number" inputmode="numeric" pattern="[0-9]*" step="1" min="0" max="120" value="{{ m.age or '' }}">
           </div>
         </div>
         <div class="grid-3">
           <div class="form-group">
-            <label>{{ t('id_type') }} *</label>
-            <select name="id_type" required>
-              {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'birth_certificate', 'school_id', 'other'] %}
+            <label for="me_type_{{ m.id }}">{{ t('id_type') }} *</label>
+            <select id="me_type_{{ m.id }}" name="id_type" required>
+              {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'passport', 'ration_card', 'birth_certificate', 'school_id', 'other'] %}
               <option value="{{ code }}" {{ 'selected' if m.id_type == code else '' }}>{{ id_type_label(code) }}</option>
               {% endfor %}
             </select>
           </div>
           <div class="form-group">
-            <label>{{ t('id_number') }} *</label>
-            <input name="id_number" type="text" required value="{{ m.id_number }}">
+            <label for="me_num_{{ m.id }}">{{ t('id_number') }} *</label>
+            <input id="me_num_{{ m.id }}" name="id_number" type="text" required value="{{ m.id_number }}">
           </div>
           <div class="form-group">
-            <label>{{ t('id_upload') }}</label>
-            <input name="id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
+            <label for="me_file_{{ m.id }}">{{ t('id_upload') }}</label>
+            <input id="me_file_{{ m.id }}" name="id_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf">
           </div>
         </div>
         <div class="inline-actions">
@@ -90,16 +79,20 @@
         </div>
       </form>
       <form method="post" action="/tenant/members/{{ m.id }}/request-remove" style="margin-top:8px;">
-        <button type="submit" class="btn btn-danger btn-sm">{{ t('request_remove') }}</button>
+        <button type="submit" class="btn btn-danger btn-sm"
+                onclick="return confirm('{{ 'क्या आप इस सदस्य को हटाने का अनुरोध भेजना चाहते हैं?' if lang == 'hi' else 'Request Owner approval to remove this co-resident?' }}');">
+          {{ t('request_remove') }}
+        </button>
       </form>
     </details>
     {% endif %}
   </div>
   {% endfor %}
-</div>
+</section>
 
-<div class="card">
-  <h3 class="card-title">{{ t('add_person_tenant_pov') }}</h3>
+<!-- Add Co-Resident Form -->
+<section class="card" aria-labelledby="add-member-heading">
+  <h2 id="add-member-heading" class="section-h2">{{ t('add_person_tenant_pov') }}</h2>
   <form method="post" action="/tenant/members" enctype="multipart/form-data" data-compress-uploads="1">
     <div class="grid-3">
       <div class="form-group">
@@ -119,7 +112,7 @@
       <div class="form-group">
         <label for="m_id_type">{{ t('id_type') }} *</label>
         <select id="m_id_type" name="id_type" required>
-          {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'birth_certificate', 'school_id', 'other'] %}
+          {% for code in ['aadhaar', 'voter_id', 'pan', 'driving_license', 'passport', 'ration_card', 'birth_certificate', 'school_id', 'other'] %}
           <option value="{{ code }}">{{ id_type_label(code) }}</option>
           {% endfor %}
         </select>
@@ -135,6 +128,19 @@
     </div>
     <button type="submit" class="btn btn-success btn-block">{{ t('submit_for_approval') }}</button>
   </form>
-</div>
+</section>
+
+{% if owner %}
+<section class="card" aria-label="{{ t('subject_to_approval_badge') }}">
+  <div class="row-between">
+    <div>
+      <span class="badge badge-pending">{{ t('subject_to_approval_badge') }}</span>
+      <div style="margin-top:6px;font-weight:700;">{{ owner.full_name }} ({{ owner.owner_code }})</div>
+      <div class="muted" style="font-size:13px;">{{ t('owner_approval_help') }}</div>
+    </div>
+    <a href="tel:{{ owner.phone }}" class="btn btn-primary btn-sm">{{ t('call_now') }}: {{ owner.phone }}</a>
+  </div>
+</section>
+{% endif %}
 
 {% endblock %}

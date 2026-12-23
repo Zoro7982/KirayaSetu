@@ -5,7 +5,7 @@ from typing import Dict
 TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "app_name": {"en": "KirayaSetu", "hi": "किरायासेतु"},
     "tagline": {"en": "Simple Tenant & Rent Manager", "hi": "आसान किरायेदार और किराया प्रबंधन"},
-    "login": {"en": "Login", "hi": "लॉग इन करें"},
+    "login": {"en": "Sign in", "hi": "साइन इन करें"},
     "register_tenant": {"en": "Register as Tenant", "hi": "नए किरायेदार? यहाँ रजिस्टर करें"},
     "owner_reg_link": {"en": "Owner of property? Register here..", "hi": "मकान मालिक हैं? यहाँ रजिस्टर करें.."},
     "register_owner": {"en": "Property Owner Registration", "hi": "मकान मालिक पंजीकरण"},
@@ -94,6 +94,19 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "effective_from": {"en": "Effective From (YYYY-MM-DD)", "hi": "लागू होने की तिथि (YYYY-MM-DD)"},
     "rent_history": {"en": "Rent Change History", "hi": "किराया बदलाव का इतिहास"},
     "view_receipt": {"en": "Receipt & History", "hi": "रसीद व इतिहास"},
+    "primary_id_type": {"en": "Approved ID Card Type *", "hi": "मान्य पहचान पत्र का प्रकार *"},
+    "primary_id_number": {"en": "ID Card Number *", "hi": "पहचान पत्र नंबर *"},
+    "primary_id_upload": {"en": "Upload Approved ID (JPG/PDF <= 2MB)", "hi": "मान्य पहचान पत्र अपलोड (JPG/PDF <= 2MB)"},
+    "privacy_policy": {"en": "Privacy Notice & Data Policy", "hi": "गोपनीयता सूचना और डेटा नियम"},
+    "privacy_consent_label": {
+        "en": "I consent to storing my ID and tenancy records per the Privacy Notice.",
+        "hi": "मैं गोपनीयता सूचना के अनुसार अपने पहचान व किराया रिकॉर्ड सहेजने की सहमति देता/देती हूँ।",
+    },
+    "reveal_ids_btn": {"en": "Reveal Full ID Numbers", "hi": "पूरा पहचान पत्र नंबर देखें"},
+    "lockout_recovery_help": {
+        "en": "Wait for the timer, reset password by email, or ask Admin to unlock 24h locks.",
+        "hi": "टाइमर पूरा होने दें, ईमेल से पासवर्ड रीसेट करें, या 24-घंटे लॉक हटवाने के लिए एडमिन से संपर्क करें।",
+    },
 }
 
 

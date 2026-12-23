@@ -1,30 +1,36 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="grid-3" style="margin-bottom:14px;">
-  <div class="stat-card">
-    <div class="stat-label">{{ 'कुल मालिक (मंज़ूरी बाकी)' if lang == 'hi' else 'Owners (Pending)' }}</div>
-    <div class="stat-val">{{ owners|length }} <span style="font-size:15px;color:#c5221f;">({{ pending_owners|length }})</span></div>
+<section class="hero-card" aria-labelledby="admin-dash-h1">
+  <div class="row-between">
+    <div>
+      <div class="hero-eyebrow">{{ 'एडमिन नियंत्रण केंद्र' if lang == 'hi' else 'Admin Control Center' }}</div>
+      <h1 id="admin-dash-h1" class="page-h1">{{ 'सिस्टम ओवरव्यू' if lang == 'hi' else 'Platform Overview' }}</h1>
+    </div>
+    <div class="inline-actions">
+      <a href="/admin/owners/new" class="btn btn-primary btn-sm">{{ t('admin_create_owner') }}</a>
+      <a href="/admin/tenants/new" class="btn btn-success btn-sm">{{ t('admin_create_tenant') }}</a>
+    </div>
   </div>
-  <div class="stat-card">
-    <div class="stat-label">{{ t('total_tenants') }}</div>
-    <div class="stat-val">{{ tenants|length }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-label">{{ 'कुल मंज़ूर भुगतान' if lang == 'hi' else 'Total Approved Payments (All)' }}</div>
-    <div class="stat-val" style="color:#137333;">₹{{ format_inr(total_approved_payments) }}</div>
-    {% if admin_totals %}<div class="muted" style="font-size:11px;">{{ t('as_of_label') }}: {{ admin_totals.as_of_ist }}</div>{% endif %}
-  </div>
-</div>
+  <div class="hero-amount" style="color:var(--success);margin-top:10px;">₹{{ format_inr(total_approved_payments) }}</div>
+  <div class="muted" style="font-size:13px;">{{ 'कुल मंज़ूर भुगतान' if lang == 'hi' else 'Total Approved Payments (All)' }}</div>
+  {% if admin_totals %}<div class="muted" style="font-size:11px;margin-top:4px;">{{ t('as_of_label') }}: {{ admin_totals.as_of_ist }}</div>{% endif %}
+</section>
 
-<div class="inline-actions" style="margin-bottom:14px;">
-  <a href="/admin/owners/new" class="btn btn-primary btn-sm">{{ t('admin_create_owner') }}</a>
-  <a href="/admin/tenants/new" class="btn btn-success btn-sm">{{ t('admin_create_tenant') }}</a>
+<div class="summary-grid-2">
+  <div class="mini-stat">
+    <div class="mini-stat-label">{{ 'कुल मालिक (मंज़ूरी बाकी)' if lang == 'hi' else 'Owners (Pending)' }}</div>
+    <div class="mini-stat-value">{{ owners|length }} <span style="font-size:14px;color:{{ 'var(--danger)' if pending_owners|length > 0 else 'var(--success)' }};">({{ pending_owners|length }})</span></div>
+  </div>
+  <div class="mini-stat">
+    <div class="mini-stat-label">{{ t('total_tenants') }}</div>
+    <div class="mini-stat-value">{{ tenants|length }}</div>
+  </div>
 </div>
 
 {% if tab == 'approvals' %}
-<div class="card">
-  <h2 class="card-title">{{ t('admin_locked_accounts') }} ({{ lockouts|length if lockouts else 0 }})</h2>
+<section class="card" aria-labelledby="adm-lock-h2">
+  <h2 id="adm-lock-h2" class="section-h2">{{ t('admin_locked_accounts') }} ({{ lockouts|length if lockouts else 0 }})</h2>
   {% if not lockouts %}
     <p class="muted" style="margin:0;">{{ t('no_locked_accounts') }}</p>
   {% else %}
@@ -58,11 +64,11 @@
     </div>
     {% endfor %}
   {% endif %}
-</div>
+</section>
 
-<div class="card">
-  <h2 class="card-title">{{ 'मालिक मंज़ूरी कतार (Approval Queue)' if lang == 'hi' else 'Owner Approval Queue' }} ({{ pending_owners|length }})</h2>
-  <p class="muted">
+<section class="card" aria-labelledby="adm-own-q-h2">
+  <h2 id="adm-own-q-h2" class="section-h2">{{ 'मालिक मंज़ूरी कतार (Approval Queue)' if lang == 'hi' else 'Owner Approval Queue' }} ({{ pending_owners|length }})</h2>
+  <p class="muted" style="margin-top:0;">
     {{ 'नए पंजीकृत मालिक और प्रोफ़ाइल बदलने वाले मालिक यहाँ मंज़ूरी के लिए दिखेंगे।' if lang == 'hi' else 'Newly registered owners and owners who updated their profile appear here for approval.' }}
   </p>
   {% if not pending_owners %}
@@ -72,16 +78,17 @@
   <div class="tenant-item">
     <div class="row-between">
       <div>
-        <strong style="font-size:17px;">{{ ow.full_name }}</strong>
+        <strong style="font-size:16px;">{{ ow.full_name }}</strong>
         <span class="badge badge-info">{{ ow.owner_code }}</span>
         <span class="badge badge-pending">{{ t('status_pending') }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
           &bull; <a href="tel:{{ ow.phone }}">{{ ow.phone }}</a>
         </div>
       </div>
       <form method="post" action="/admin/owners/{{ ow.id }}/review" class="inline-actions">
-        <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:190px;min-height:38px;">
+        <label for="adm_own_note_{{ ow.id }}" class="skip-link">{{ 'नोट' if lang == 'hi' else 'Note' }}</label>
+        <input id="adm_own_note_{{ ow.id }}" type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="flex:1 1 160px;min-height:40px;">
         <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
         <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
       </form>
@@ -91,7 +98,7 @@
 
   {% if rejected_owners %}
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ 'अस्वीकृत मालिक' if lang == 'hi' else 'Rejected Owners' }} ({{ rejected_owners|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ 'अस्वीकृत मालिक' if lang == 'hi' else 'Rejected Owners' }} ({{ rejected_owners|length }})</h3>
   {% for ow in rejected_owners %}
   <div class="tenant-item">
     <div class="row-between">
@@ -106,10 +113,10 @@
   </div>
   {% endfor %}
   {% endif %}
-</div>
+</section>
 
-<div class="card">
-  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित किरायेदार प्रोफ़ाइल' if lang == 'hi' else 'Pending Tenant Profiles' }} ({{ pending_tenants|length }})</h2>
+<section class="card" aria-labelledby="adm-ten-q-h2">
+  <h2 id="adm-ten-q-h2" class="section-h2">{{ 'मंज़ूरी के लिए लंबित किरायेदार प्रोफ़ाइल' if lang == 'hi' else 'Pending Tenant Profiles' }} ({{ pending_tenants|length }})</h2>
   {% if not pending_tenants %}
     <p class="muted" style="margin:0;">{{ 'कोई किरायेदार प्रोफ़ाइल मंज़ूरी के लिए लंबित नहीं है।' if lang == 'hi' else 'No tenant profiles waiting for approval.' }}</p>
   {% endif %}
@@ -118,24 +125,25 @@
     <div class="row-between">
       <div>
         <strong>{{ pt.full_name }}</strong> ({{ pt.tenant_code }}{% if pt.room_number %}, {{ pt.room_number }}{% endif %})
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ t('owner_name_label') }}: <strong>{{ pt.owner_name }}</strong> ({{ pt.owner_code }})
           &bull; {{ t('mobile_number') }}: {{ pt.phone or '-' }}
           &bull; {{ t('hometown') }}: {{ pt.hometown }}
         </div>
       </div>
       <form method="post" action="/admin/tenants/{{ pt.id }}/review" data-optimistic-remove="pend-tenant-{{ pt.id }}" class="inline-actions">
-        <input type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="max-width:160px;min-height:38px;">
+        <label for="adm_pt_note_{{ pt.id }}" class="skip-link">{{ 'नोट' if lang == 'hi' else 'Note' }}</label>
+        <input id="adm_pt_note_{{ pt.id }}" type="text" name="note" placeholder="{{ 'नोट (वैकल्पिक)' if lang == 'hi' else 'Note (optional)' }}" style="flex:1 1 150px;min-height:40px;">
         <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
         <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
       </form>
     </div>
   </div>
   {% endfor %}
-</div>
+</section>
 
-<div class="card">
-  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित सह-निवासी अनुरोध' if lang == 'hi' else 'Pending Co-Resident Requests' }} ({{ pending_members|length }})</h2>
+<section class="card" aria-labelledby="adm-mem-q-h2">
+  <h2 id="adm-mem-q-h2" class="section-h2">{{ 'मंज़ूरी के लिए लंबित सह-निवासी अनुरोध' if lang == 'hi' else 'Pending Co-Resident Requests' }} ({{ pending_members|length }})</h2>
   {% if not pending_members %}
     <p class="muted" style="margin:0;">{{ 'कोई सह-निवासी अनुरोध लंबित नहीं है।' if lang == 'hi' else 'No co-resident requests waiting for approval.' }}</p>
   {% endif %}
@@ -145,24 +153,25 @@
       <div>
         <strong>{{ pm.full_name }}</strong> ({{ pm.relation }})
         <span class="badge badge-pending">{{ t('status_' ~ pm.status) }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ t('nav_tenants') }}: <strong>{{ pm.tenant_name }}</strong> {% if pm.tenant_room %}({{ pm.tenant_room }}){% endif %}
           &bull; {{ t('owner_name_label') }}: {{ pm.owner_name }} ({{ pm.owner_code }})
-          &bull; {{ id_type_label(pm.id_type) }}: {{ pm.id_number }}
+          &bull; {{ id_type_label(pm.id_type) }}: {{ mask_id(pm.id_number) }}
         </div>
       </div>
       <form method="post" action="/admin/members/{{ pm.id }}/review" data-optimistic-remove="pend-member-{{ pm.id }}" class="inline-actions">
-        <input type="text" name="reason" placeholder="{{ 'कारण (वैकल्पिक)' if lang == 'hi' else 'Reason (optional)' }}" style="max-width:160px;min-height:38px;">
+        <label for="adm_pm_reason_{{ pm.id }}" class="skip-link">{{ 'कारण' if lang == 'hi' else 'Reason' }}</label>
+        <input id="adm_pm_reason_{{ pm.id }}" type="text" name="reason" placeholder="{{ 'कारण (वैकल्पिक)' if lang == 'hi' else 'Reason (optional)' }}" style="flex:1 1 150px;min-height:40px;">
         <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
         <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm">{{ t('reject') }}</button>
       </form>
     </div>
   </div>
   {% endfor %}
-</div>
+</section>
 
-<div class="card">
-  <h2 class="card-title">{{ 'मंज़ूरी के लिए लंबित भुगतान' if lang == 'hi' else 'Pending Payment Approvals' }} ({{ pending_cash_payments|length }})</h2>
+<section class="card" aria-labelledby="adm-pay-q-h2">
+  <h2 id="adm-pay-q-h2" class="section-h2">{{ 'मंज़ूरी के लिए लंबित भुगतान' if lang == 'hi' else 'Pending Payment Approvals' }} ({{ pending_cash_payments|length }})</h2>
   {% if not pending_cash_payments %}
     <p class="muted" style="margin:0;">{{ 'कोई भुगतान मंज़ूरी के लिए लंबित नहीं है।' if lang == 'hi' else 'No payments waiting for approval.' }}</p>
   {% endif %}
@@ -172,7 +181,7 @@
       <div>
         <strong>{{ cp.tenant_name }}</strong> &bull; {{ cp.billing_month }} &mdash; <strong>₹{{ format_inr(cp.amount_paid) }}</strong>
         <span class="badge badge-pending">{{ payment_method_label(cp.payment_method) }} — {{ t('status_pending') }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ t('owner_name_label') }}: {{ cp.owner_name }} ({{ cp.owner_code }}) &bull; {{ cp.payment_date }}
           {% if cp.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ cp.transaction_id }}</strong>{% endif %}
           {% if cp.screenshot_path %} &bull; <a href="/docs/{{ cp.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
@@ -180,22 +189,24 @@
         </div>
       </div>
       <form method="post" action="/admin/payments/{{ cp.id }}/review" data-optimistic-remove="pend-pay-{{ cp.id }}" class="inline-actions">
-        <input type="text" name="note" placeholder="{{ 'अस्वीकार कारण लिखना जरूरी' if lang == 'hi' else 'Reason (required if rejecting)' }}" style="max-width:190px;min-height:38px;">
+        <label for="adm_cp_note_{{ cp.id }}" class="skip-link">{{ t('reason_required') }}</label>
+        <input id="adm_cp_note_{{ cp.id }}" type="text" name="note" placeholder="{{ 'अस्वीकार कारण लिखना जरूरी' if lang == 'hi' else 'Reason (required if rejecting)' }}" style="flex:1 1 170px;min-height:40px;">
         <button type="submit" name="decision" value="approve" class="btn btn-success btn-sm">{{ t('approve') }}</button>
         <button type="submit" name="decision" value="reject" class="btn btn-danger btn-sm"
-                onclick="var n=this.form.querySelector('[name=note]'); if(!n.value.trim()){alert('{{ t('reason_required') }}'); n.focus(); return false;} return true;">{{ t('reject') }}</button>
+                onclick="var n=this.form.querySelector('[name=note]'); if(!n.value.trim()){n.style.borderColor='var(--danger)'; n.focus(); return false;} return true;">{{ t('reject') }}</button>
       </form>
     </div>
   </div>
   {% endfor %}
-</div>
+</section>
 
 {% elif tab == 'by_owner' %}
-<div class="card">
-  <h2 class="card-title">{{ 'मालिक चुनें (किरायेदार व भुगतान देखें)' if lang == 'hi' else 'Select Owner to View Tenants & Payments' }}</h2>
+<section class="card" aria-labelledby="adm-by-owner-h2">
+  <h2 id="adm-by-owner-h2" class="section-h2">{{ 'मालिक चुनें (किरायेदार व भुगतान देखें)' if lang == 'hi' else 'Select Owner to View Tenants & Payments' }}</h2>
   <form method="get" action="/admin" class="inline-actions">
     <input type="hidden" name="tab" value="by_owner">
-    <select name="owner_id" onchange="this.form.submit()" style="flex:1;min-width:240px;">
+    <label for="adm_sel_owner" class="skip-link">{{ t('owner_name_label') }}</label>
+    <select id="adm_sel_owner" name="owner_id" onchange="this.form.submit()" style="flex:1 1 220px;">
       {% for ow in owners %}
       <option value="{{ ow.id }}" {{ 'selected' if selected_owner and selected_owner.id == ow.id else '' }}>
         {{ ow.owner_code }} — {{ ow.full_name }} ({{ ow.property_name }}) [{{ t('status_' ~ ow.approval_status) }}]
@@ -204,14 +215,14 @@
     </select>
     <button type="submit" class="btn btn-primary btn-sm">{{ 'देखें' if lang == 'hi' else 'View' }}</button>
   </form>
-</div>
+</section>
 
 {% if selected_owner %}
-<div class="card" data-optimistic-id="owner-{{ selected_owner.id }}">
+<section class="card" data-optimistic-id="owner-{{ selected_owner.id }}" aria-labelledby="adm-sel-own-h2">
   <div class="row-between">
     <div>
-      <h3 class="card-title" style="margin:0;">{{ selected_owner.full_name }} ({{ selected_owner.owner_code }})</h3>
-      <div class="muted">
+      <h2 id="adm-sel-own-h2" class="section-h2" style="margin:0;">{{ selected_owner.full_name }} ({{ selected_owner.owner_code }})</h2>
+      <div class="muted" style="font-size:13px;margin-top:3px;">
         {{ selected_owner.property_name }}{% if selected_owner.property_address %} — {{ selected_owner.property_address }}{% endif %}
         &bull; <a href="tel:{{ selected_owner.phone }}">{{ selected_owner.phone }}</a>
       </div>
@@ -232,7 +243,7 @@
   </div>
 
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ t('nav_tenants') }} ({{ selected_owner.active_tenants|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ t('nav_tenants') }} ({{ selected_owner.active_tenants|length }})</h3>
   {% if not selected_owner.active_tenants %}
     <p class="muted">{{ 'इस मालिक के पास अभी कोई सक्रिय किरायेदार नहीं है।' if lang == 'hi' else 'No active tenants under this owner.' }}</p>
   {% endif %}
@@ -241,9 +252,9 @@
     <summary style="cursor:pointer;list-style:none;">
       <div class="row-between">
         <div>
-          <strong style="font-size:16px;color:#0f62fe;text-decoration:underline;">{{ item.full_name }}</strong>
+          <strong style="font-size:16px;color:var(--primary-dark);text-decoration:underline;">{{ item.full_name }}</strong>
           <span class="muted">({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})</span>
-          <div class="muted" style="font-size:13px;">
+          <div class="muted" style="font-size:13px;margin-top:2px;">
             {{ t('mobile_number') }}: {{ item.phone or '-' }} &bull;
             {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }} &bull;
             {{ t('total_occupants_owner_pov') }}: <strong>{{ item.occupants_count }}</strong>
@@ -255,8 +266,11 @@
     <hr class="divider">
     <div class="muted" style="font-size:14px;">
       <div><strong>{{ t('hometown') }}:</strong> {{ item.hometown }} &bull; <strong>{{ t('last_location') }}:</strong> {{ item.last_location }}</div>
-      <div><strong>{{ t('aadhaar_number') }}:</strong> {{ item.aadhaar_number }}
-        {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+      {% set p_type = item.primary_id_type or 'aadhaar' %}
+      {% set p_num = item.primary_id_number or item.aadhaar_number or '' %}
+      {% set p_doc = item.primary_id_doc_path or item.aadhaar_doc_path %}
+      <div><strong>{{ id_type_label(p_type) }}:</strong> {{ mask_id(p_num) or '-' }}
+        {% if p_doc %} (<a href="/docs/{{ p_doc }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
       </div>
       <div><strong>{{ t('emergency_contact_title') }}:</strong> {{ item.emergency_contact_name }} — {{ item.emergency_contact_phone }}</div>
       <div style="margin-top:8px;"><strong>{{ t('people_living_with_tenant') }} ({{ item.members|length }}):</strong></div>
@@ -267,13 +281,17 @@
           {% for m in item.members %}
           <li>
             <strong>{{ m.full_name }}</strong> ({{ m.relation }}{% if m.age %}, {{ m.age }} yrs{% endif %}) —
-            {{ id_type_label(m.id_type) }}: {{ m.id_number }}
+            {{ id_type_label(m.id_type) }}: {{ mask_id(m.id_number) }}
             {% if m.id_doc_path %}(<a href="/docs/{{ m.id_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
             <span class="badge badge-{{ 'approved' if m.status == 'approved' else 'pending' }}">{{ t('status_' ~ m.status) }}</span>
           </li>
           {% endfor %}
         </ul>
       {% endif %}
+      <div style="margin-top:8px;">
+        <button type="button" class="btn btn-outline btn-sm" data-reveal-ids-btn="adm-by-{{ item.id }}" data-reveal-url="/tenants/{{ item.id }}/reveal-ids">{{ t('reveal_ids_btn') }}</button>
+        <div class="help-text" data-reveal-output="adm-by-{{ item.id }}" style="display:none;margin-top:4px;font-weight:700;color:var(--text);"></div>
+      </div>
       <div class="inline-actions" style="margin-top:10px;">
         <a href="/admin/tenants/{{ item.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
         {% if item.auth_user_id %}
@@ -293,7 +311,7 @@
   {% endfor %}
 
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ t('nav_old_tenants') }} ({{ selected_owner.vacated_tenants|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ t('nav_old_tenants') }} ({{ selected_owner.vacated_tenants|length }})</h3>
   {% if not selected_owner.vacated_tenants %}
     <p class="muted">{{ 'इस मालिक के पास कोई खाली किया किरायेदार नहीं है।' if lang == 'hi' else 'No vacated tenants under this owner.' }}</p>
   {% endif %}
@@ -302,7 +320,7 @@
     <summary style="cursor:pointer;list-style:none;">
       <div class="row-between">
         <div>
-          <strong style="font-size:16px;color:#0b2545;">{{ item.full_name }}</strong>
+          <strong style="font-size:16px;color:var(--text);">{{ item.full_name }}</strong>
           <span class="muted">({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})</span>
           <div class="muted" style="font-size:13px;">
             {{ t('mobile_number') }}: {{ item.phone or '-' }} &bull;
@@ -315,8 +333,11 @@
     <hr class="divider">
     <div class="muted" style="font-size:14px;">
       <div><strong>{{ t('hometown') }}:</strong> {{ item.hometown }} &bull; <strong>{{ t('last_location') }}:</strong> {{ item.last_location }}</div>
-      <div><strong>{{ t('aadhaar_number') }}:</strong> {{ item.aadhaar_number }}
-        {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+      {% set p_type = item.primary_id_type or 'aadhaar' %}
+      {% set p_num = item.primary_id_number or item.aadhaar_number or '' %}
+      {% set p_doc = item.primary_id_doc_path or item.aadhaar_doc_path %}
+      <div><strong>{{ id_type_label(p_type) }}:</strong> {{ mask_id(p_num) or '-' }}
+        {% if p_doc %} (<a href="/docs/{{ p_doc }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
       </div>
       <div class="inline-actions" style="margin-top:10px;">
         <form method="post" action="/admin/tenants/{{ item.id }}/restore" style="margin:0;">
@@ -334,7 +355,7 @@
   {% endfor %}
 
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ t('nav_payments') }} ({{ selected_owner.payments|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ t('nav_payments') }} ({{ selected_owner.payments|length }})</h3>
   {% if not selected_owner.payments %}
     <p class="muted">{{ 'इस मालिक के पास अभी कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments recorded under this owner yet.' }}</p>
   {% endif %}
@@ -353,29 +374,29 @@
     </div>
   </div>
   {% endfor %}
-</div>
+</section>
 {% endif %}
 
 {% elif tab == 'non_active' %}
-<div class="card">
-  <h2 class="card-title">{{ t('nav_admin_non_active') }} ({{ non_active_owners|length }})</h2>
-  <p class="muted">
+<section class="card" aria-labelledby="adm-na-h2">
+  <h2 id="adm-na-h2" class="section-h2">{{ t('nav_admin_non_active') }} ({{ non_active_owners|length }})</h2>
+  <p class="muted" style="margin-top:0;">
     {{ 'यहाँ निष्क्रिय किए गए मालिक और उनसे जुड़े सभी किरायेदार व डेटा दिखते हैं। आप इन्हें वापस बहाल कर सकते हैं या हमेशा के लिए पूरा डेटा डिलीट कर सकते हैं।' if lang == 'hi' else 'Removed owners and all their linked tenants and data appear here. You can restore them or permanently delete the owner and all linked data.' }}
   </p>
   {% if not non_active_owners %}
     <p class="muted" style="margin:0;">{{ 'कोई निष्क्रिय मालिक या उपयोगकर्ता नहीं है।' if lang == 'hi' else 'No non-active owners or linked users right now.' }}</p>
   {% endif %}
-</div>
+</section>
 
 {% for ow in non_active_owners %}
 <details class="card" data-optimistic-id="owner-{{ ow.id }}" open>
   <summary style="cursor:pointer;list-style:none;">
     <div class="row-between">
       <div>
-        <strong style="font-size:18px;color:#0b2545;">{{ ow.full_name }}</strong>
+        <strong style="font-size:17px;color:var(--text);">{{ ow.full_name }}</strong>
         <span class="badge badge-info">{{ ow.owner_code }}</span>
         <span class="badge badge-rejected">{{ 'निष्क्रिय' if lang == 'hi' else 'Non-Active' }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
           &bull; {{ ow.phone }}
           &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
@@ -401,7 +422,7 @@
 
   {% if ow.tenants %}
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ 'जुड़े हुए किरायेदार' if lang == 'hi' else 'Linked Tenants' }} ({{ ow.tenants|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ 'जुड़े हुए किरायेदार' if lang == 'hi' else 'Linked Tenants' }} ({{ ow.tenants|length }})</h3>
   {% for item in ow.tenants %}
   <div class="tenant-item" style="margin-bottom:6px;">
     <strong>{{ item.full_name }}</strong> ({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})
@@ -414,9 +435,9 @@
 {% endfor %}
 
 {% elif tab == 'deleted' %}
-<div class="card">
-  <h2 class="card-title">{{ 'हटाए गए किरायेदार (2 सप्ताह तक वापसी)' if lang == 'hi' else 'Deleted Tenants (Available for 2-Week Restore)' }} ({{ deleted_tenants|length }})</h2>
-  <p class="muted">
+<section class="card" aria-labelledby="adm-del-h2">
+  <h2 id="adm-del-h2" class="section-h2">{{ 'हटाए गए किरायेदार (2 सप्ताह तक वापसी)' if lang == 'hi' else 'Deleted Tenants (Available for 2-Week Restore)' }} ({{ deleted_tenants|length }})</h2>
+  <p class="muted" style="margin-top:0;">
     {{ 'मकान मालिक द्वारा हटाए गए किरायेदारों का डेटा एडमिन यहाँ से 14 दिनों के भीतर वापस ला सकते हैं।' if lang == 'hi' else 'Tenants deleted by Owners remain recoverable by Admin for 14 days (2 weeks).' }}
   </p>
   {% if not deleted_tenants %}
@@ -426,9 +447,9 @@
   <div class="tenant-item" data-optimistic-id="tenant-{{ dt.id }}">
     <div class="row-between">
       <div>
-        <strong style="font-size:17px;">{{ dt.full_name }}</strong> ({{ dt.tenant_code }})
+        <strong style="font-size:16px;">{{ dt.full_name }}</strong> ({{ dt.tenant_code }})
         {% if dt.room_number %} &bull; {{ dt.room_number }}{% endif %}
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ t('owner_name_label') }}: <strong>{{ dt.owner_name }}</strong> ({{ dt.owner_code }})
           &bull; {{ t('mobile_number') }}: {{ dt.phone or '-' }}
         </div>
@@ -449,20 +470,22 @@
     </div>
   </div>
   {% endfor %}
-</div>
+</section>
 
 {% else %}
 <!-- ALL TAB: All Owners -> Tenants (clickable to see co-residents) -> Payments, with instant live search -->
-<div class="card">
-  <h2 class="card-title">{{ 'सभी मालिक, किरायेदार और भुगतान' if lang == 'hi' else 'All Owners, Tenants & Payments' }}</h2>
+<section class="card" aria-labelledby="adm-all-h2">
+  <h2 id="adm-all-h2" class="section-h2">{{ 'सभी मालिक, किरायेदार और भुगतान' if lang == 'hi' else 'All Owners, Tenants & Payments' }}</h2>
   <form class="stack" data-no-reload-search="1">
-    <input type="text"
+    <label for="adm_all_search" class="skip-link">{{ 'खोजें' if lang == 'hi' else 'Search' }}</label>
+    <input id="adm_all_search"
+           type="text"
            data-admin-search-input="1"
            autocomplete="off"
            placeholder="{{ 'नाम, मोबाइल, कमरा, या ID से खोजें (पेज रीलोड नहीं होगा)...' if lang == 'hi' else 'Search easily by owner, tenant, co-resident name, room, or phone...' }}">
-    <div class="muted" id="admin-search-status"></div>
+    <div class="muted" id="admin-search-status" style="font-size:13px;"></div>
   </form>
-</div>
+</section>
 
 {% if not owners %}
 <div class="card muted">{{ 'कोई मालिक पंजीकृत नहीं है।' if lang == 'hi' else 'No owners registered yet.' }}</div>
@@ -473,10 +496,10 @@
   <summary style="cursor:pointer;list-style:none;">
     <div class="row-between">
       <div>
-        <strong style="font-size:18px;color:#0b2545;">{{ ow.full_name }}</strong>
+        <strong style="font-size:17px;color:var(--text);">{{ ow.full_name }}</strong>
         <span class="badge badge-info">{{ ow.owner_code }}</span>
         <span class="badge badge-{{ ow.approval_status }}">{{ t('status_' ~ ow.approval_status) }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:3px;">
           {{ ow.property_name }}{% if ow.property_address %} — {{ ow.property_address }}{% endif %}
           &bull; <a href="tel:{{ ow.phone }}">{{ ow.phone }}</a>
           &bull; {{ t('nav_tenants') }}: <strong>{{ ow.tenants|length }}</strong>
@@ -490,7 +513,7 @@
           <input type="hidden" name="target_id" value="{{ ow.id }}">
           <button type="submit" class="btn btn-primary btn-sm">{{ t('admin_impersonate') }}</button>
         </form>
-        <button type="button" class="btn btn-outline btn-sm" style="color:#c5221f;border-color:#f4b8b5;"
+        <button type="button" class="btn btn-outline btn-sm" style="color:var(--danger);border-color:#f4b8b5;"
                 onclick="event.preventDefault(); event.stopPropagation(); openAdminActionModal('/admin/owners/{{ ow.id }}/deactivate', '{{ ow.full_name|e }} ({{ ow.owner_code|e }})', '{{ t('admin_remove_owner_btn')|e }}', '{{ t('admin_remove_owner_warning')|e }}', '{{ t('admin_confirm_remove_owner_btn')|e }}', '/admin?tab=all', 'owner-{{ ow.id }}')">
           {{ t('admin_remove_owner_btn') }}
         </button>
@@ -500,7 +523,7 @@
   </summary>
 
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ t('nav_tenants') }} ({{ ow.tenants|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ t('nav_tenants') }} ({{ ow.tenants|length }})</h3>
   {% if not ow.tenants %}
     <p class="muted">{{ 'कोई किरायेदार नहीं है।' if lang == 'hi' else 'No tenants under this owner.' }}</p>
   {% endif %}
@@ -509,9 +532,9 @@
     <summary style="cursor:pointer;list-style:none;">
       <div class="row-between">
         <div>
-          <strong style="font-size:16px;color:#0f62fe;text-decoration:underline;">{{ item.full_name }}</strong>
+          <strong style="font-size:16px;color:var(--primary-dark);text-decoration:underline;">{{ item.full_name }}</strong>
           <span class="muted">({{ item.tenant_code }}{% if item.room_number %}, {{ item.room_number }}{% endif %})</span>
-          <div class="muted" style="font-size:13px;">
+          <div class="muted" style="font-size:13px;margin-top:2px;">
             {{ t('mobile_number') }}: {{ item.phone or '-' }} &bull;
             {{ t('monthly_rent') }}: ₹{{ format_inr(item.monthly_rent) }} &bull;
             {{ t('total_occupants_owner_pov') }}: <strong>{{ item.occupants_count }}</strong>
@@ -525,8 +548,11 @@
     <hr class="divider">
     <div class="muted" style="font-size:14px;">
       <div><strong>{{ t('hometown') }}:</strong> {{ item.hometown }} &bull; <strong>{{ t('last_location') }}:</strong> {{ item.last_location }}</div>
-      <div><strong>{{ t('aadhaar_number') }}:</strong> {{ item.aadhaar_number }}
-        {% if item.aadhaar_doc_path %} (<a href="/docs/{{ item.aadhaar_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
+      {% set p_type = item.primary_id_type or 'aadhaar' %}
+      {% set p_num = item.primary_id_number or item.aadhaar_number or '' %}
+      {% set p_doc = item.primary_id_doc_path or item.aadhaar_doc_path %}
+      <div><strong>{{ id_type_label(p_type) }}:</strong> {{ mask_id(p_num) or '-' }}
+        {% if p_doc %} (<a href="/docs/{{ p_doc }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
       </div>
       <div><strong>{{ t('emergency_contact_title') }}:</strong> {{ item.emergency_contact_name }} — {{ item.emergency_contact_phone }}</div>
       <div style="margin-top:6px;"><strong>{{ t('people_living_with_tenant') }} ({{ item.members|length }}):</strong></div>
@@ -537,12 +563,16 @@
           {% for m in item.members %}
           <li>
             <strong>{{ m.full_name }}</strong> ({{ m.relation }}{% if m.age %}, {{ m.age }} yrs{% endif %}) —
-            {{ id_type_label(m.id_type) }}: {{ m.id_number }}
+            {{ id_type_label(m.id_type) }}: {{ mask_id(m.id_number) }}
             {% if m.id_doc_path %}(<a href="/docs/{{ m.id_doc_path }}" target="_blank">{{ t('view_doc') }}</a>){% endif %}
           </li>
           {% endfor %}
         </ul>
       {% endif %}
+      <div style="margin-top:8px;">
+        <button type="button" class="btn btn-outline btn-sm" data-reveal-ids-btn="adm-all-{{ item.id }}" data-reveal-url="/tenants/{{ item.id }}/reveal-ids">{{ t('reveal_ids_btn') }}</button>
+        <div class="help-text" data-reveal-output="adm-all-{{ item.id }}" style="display:none;margin-top:4px;font-weight:700;color:var(--text);"></div>
+      </div>
       <div class="inline-actions" style="margin-top:10px;">
         <a href="/admin/tenants/{{ item.id }}/edit" class="btn btn-outline btn-sm">{{ t('admin_edit_profile') }}</a>
         {% if item.lifecycle_status == 'vacated' %}
@@ -567,7 +597,7 @@
   {% endfor %}
 
   <hr class="divider">
-  <h4 style="margin:0 0 8px 0;">{{ t('nav_payments') }} ({{ ow.payments|length }})</h4>
+  <h3 class="section-h2" style="font-size:15px;">{{ t('nav_payments') }} ({{ ow.payments|length }})</h3>
   {% if not ow.payments %}
     <p class="muted" style="margin:0;">{{ 'कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments under this owner.' }}</p>
   {% endif %}
@@ -592,8 +622,8 @@
 
 <!-- Admin Action Warning Popup Modal -->
 <div id="admin-delete-modal" style="display:none;position:fixed;inset:0;background:rgba(11,37,69,0.65);z-index:999;align-items:center;justify-content:center;padding:16px;">
-  <div class="card" style="max-width:460px;width:100%;border:2px solid #c5221f;margin:0;">
-    <h3 class="card-title" id="admin-modal-title" style="color:#c5221f;">{{ t('admin_delete_tenant_btn') }}</h3>
+  <div class="card" style="max-width:460px;width:100%;border:2px solid var(--danger);margin:0;">
+    <h3 class="section-h2" id="admin-modal-title" style="color:var(--danger);">{{ t('admin_delete_tenant_btn') }}</h3>
     <p id="admin-delete-target" style="font-weight:700;margin:0 0 8px 0;"></p>
     <div class="alert alert-error" id="admin-modal-warning" style="margin-bottom:14px;">{{ t('admin_delete_tenant_warning') }}</div>
     <form id="admin-delete-form" method="post" action="" data-optimistic-remove="">

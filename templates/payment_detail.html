@@ -1,42 +1,58 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card">
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">{{ t('view_receipt') }}</h1>
+    <div class="muted" style="font-size:12px;">ID: <code>{{ payment.id }}</code></div>
+  </div>
+  <div class="inline-actions">
+    <button type="button" class="btn btn-outline btn-sm" onclick="window.print();">{{ 'प्रिंट / सेव' if lang == 'hi' else 'Print' }}</button>
+    <a href="{{ back_url }}" class="btn btn-primary btn-sm">{{ t('back') }}</a>
+  </div>
+</div>
+
+<section class="hero-card" aria-label="{{ t('amount_paid') }}">
   <div class="row-between">
-    <div>
-      <h2 class="card-title" style="margin:0;">{{ t('view_receipt') }}</h2>
-      <div class="muted" style="font-size:12px;">ID: <code>{{ payment.id }}</code></div>
-    </div>
-    <div class="inline-actions">
-      <button type="button" class="btn btn-outline btn-sm" onclick="window.print();">{{ 'प्रिंट / सेव' if lang == 'hi' else 'Print' }}</button>
-      <a href="{{ back_url }}" class="btn btn-primary btn-sm">{{ t('back') }}</a>
-    </div>
+    <div class="hero-eyebrow">{{ payment.billing_month }} &bull; {{ payment_method_label(payment.payment_method) }}</div>
+    <span class="badge badge-{{ payment.approval_status }}">{{ t('status_' ~ payment.approval_status) }}</span>
   </div>
-  <hr class="divider">
+  <div class="hero-amount" style="color:var(--success);">₹{{ format_inr(payment.amount_paid) }}</div>
+  <div class="muted" style="font-size:13px;">
+    {{ 'महीने का तय किराया:' if lang == 'hi' else 'Month Expected Rent:' }}
+    <strong>{% if payment.expected_rent and payment.expected_rent > 0 %}₹{{ format_inr(payment.expected_rent) }}{% else %}{{ t('rent_not_set') }}{% endif %}</strong>
+    &bull; {{ t('payment_date') }}: <strong>{{ payment.payment_date }}</strong>
+  </div>
+</section>
 
-  <div class="grid-2">
-    <div>
-      <div><strong>{{ 'किरायेदार:' if lang == 'hi' else 'Tenant:' }}</strong> {{ tenant.full_name if tenant else '-' }} {% if tenant and tenant.room_number %}({{ tenant.room_number }}){% endif %}</div>
-      <div><strong>{{ 'मकान मालिक:' if lang == 'hi' else 'Owner:' }}</strong> {{ owner.full_name if owner else '-' }} {% if owner %}({{ owner.property_name }} • {{ owner.owner_code }}){% endif %}</div>
-      <div><strong>{{ t('billing_month') }}:</strong> {{ payment.billing_month }}</div>
-      <div><strong>{{ t('payment_date') }}:</strong> {{ payment.payment_date }}</div>
-      <div><strong>{{ t('payment_method') }}:</strong> {{ payment_method_label(payment.payment_method) }}</div>
+<section class="card" aria-label="{{ 'भुगतान विवरण' if lang == 'hi' else 'Payment Details' }}">
+  <div class="kv-list">
+    <div class="kv-row">
+      <span class="kv-label">{{ 'किरायेदार' if lang == 'hi' else 'Tenant' }}</span>
+      <span class="kv-value">{{ tenant.full_name if tenant else '-' }}{% if tenant and tenant.room_number %} ({{ tenant.room_number }}){% endif %}</span>
     </div>
-    <div>
-      <div><strong>{{ t('amount_paid') }}:</strong> <span style="font-size:20px;font-weight:800;color:#137333;">₹{{ format_inr(payment.amount_paid) }}</span></div>
-      <div><strong>{{ 'महीने का तय किराया:' if lang == 'hi' else 'Month Expected Rent:' }}</strong>
-        {% if payment.expected_rent and payment.expected_rent > 0 %}₹{{ format_inr(payment.expected_rent) }}{% else %}{{ t('rent_not_set') }}{% endif %}
-      </div>
-      <div><strong>{{ 'स्थिति:' if lang == 'hi' else 'Status:' }}</strong>
-        <span class="badge badge-{{ payment.approval_status }}">{{ t('status_' ~ payment.approval_status) }}</span>
-      </div>
-      {% if payment.transaction_id %}<div><strong>{{ t('transaction_id') }}:</strong> {{ payment.transaction_id }}</div>{% endif %}
-      {% if payment.screenshot_path %}<div><a href="/docs/{{ payment.screenshot_path }}" target="_blank" class="btn btn-outline btn-sm" style="margin-top:6px;">{{ t('view_screenshot') }}</a></div>{% endif %}
+    <div class="kv-row">
+      <span class="kv-label">{{ 'मकान मालिक' if lang == 'hi' else 'Owner' }}</span>
+      <span class="kv-value">{{ owner.full_name if owner else '-' }}{% if owner %} ({{ owner.property_name }} • {{ owner.owner_code }}){% endif %}</span>
     </div>
+    {% if payment.transaction_id %}
+    <div class="kv-row">
+      <span class="kv-label">{{ t('transaction_id') }}</span>
+      <span class="kv-value">{{ payment.transaction_id }}</span>
+    </div>
+    {% endif %}
+    {% if payment.reference_note %}
+    <div class="kv-row">
+      <span class="kv-label">{{ t('reference_note') }}</span>
+      <span class="kv-value">{{ payment.reference_note }}</span>
+    </div>
+    {% endif %}
   </div>
 
-  {% if payment.reference_note %}
-  <div class="muted" style="margin-top:10px;"><strong>{{ t('reference_note') }}:</strong> {{ payment.reference_note }}</div>
+  {% if payment.screenshot_path %}
+  <div style="margin-top:12px;">
+    <a href="/docs/{{ payment.screenshot_path }}" target="_blank" class="btn btn-outline btn-sm">{{ t('view_screenshot') }}</a>
+  </div>
   {% endif %}
   {% if payment.review_note %}
   <div class="alert alert-info" style="margin-top:10px;"><strong>{{ 'समीक्षा नोट:' if lang == 'hi' else 'Review Note:' }}</strong> {{ payment.review_note }}</div>
@@ -44,10 +60,10 @@
   {% if payment.reversal_reason %}
   <div class="alert alert-warn" style="margin-top:10px;"><strong>{{ 'निरस्तीकरण कारण:' if lang == 'hi' else 'Reversal Reason:' }}</strong> {{ payment.reversal_reason }}</div>
   {% endif %}
-</div>
+</section>
 
-<div class="card">
-  <h3 class="card-title">{{ 'अपरिवर्तनीय भुगतान इतिहास (Audit Log)' if lang == 'hi' else 'Immutable Payment History' }} ({{ events|length }})</h3>
+<section class="card" aria-labelledby="audit-log-heading">
+  <h2 id="audit-log-heading" class="section-h2">{{ 'अपरिवर्तनीय भुगतान इतिहास (Audit Log)' if lang == 'hi' else 'Immutable Payment History' }} ({{ events|length }})</h2>
   {% if not events %}
     <p class="muted" style="margin:0;">{{ 'कोई अतिरिक्त बदलाव लॉग नहीं है।' if lang == 'hi' else 'No events recorded.' }}</p>
   {% endif %}
@@ -71,6 +87,6 @@
     {% endif %}
   </div>
   {% endfor %}
-</div>
+</section>
 
 {% endblock %}

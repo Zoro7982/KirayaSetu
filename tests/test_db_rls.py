@@ -49,6 +49,7 @@ grant usage on schema public, auth, storage to anon, authenticated, service_role
 create table auth.users (
   id uuid primary key,
   email text,
+  email_confirmed_at timestamptz default now(),
   raw_app_meta_data jsonb not null default '{}'::jsonb,
   raw_user_meta_data jsonb not null default '{}'::jsonb
 );
@@ -916,3 +917,555 @@ def test_phase2_500_tenants_sql_aggregates_and_pagination(migrated_conn):
             )
             assert cur.fetchone()[0] == 0
 
+
+def test_phase3_atomic_onboarding_r04_masking_and_approved_owner_access(migrated_conn, seed_ids):
+    tenant2_uid = str(uuid.uuid4())
+    owner_t_uid = str(uuid.uuid4())
+    owner_t_email = "owner_tenant@example.com"
+
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            cur.execute("set local role postgres;")
+            cur.execute("select setval('public.tenant_code_seq', 2000, true);")
+            cur.execute(
+                "insert into auth.users (id, email) values (%s::uuid, 't2@example.com'), (%s::uuid, %s);",
+                (tenant2_uid, owner_t_uid, owner_t_email),
+            )
+
+    # C17 negative cases: missing consent, unstaged file, or incomplete co-resident must roll back completely
+    for bad_sql, bad_args in (
+        (
+            "select public.submit_tenant_onboarding_atomic(%s::uuid, 'Bad Consent', '10', '9800001001', 't2@example.com', 'Patna', 'Gaya', 'pan', 'ABCDE1234F', 'staging/missing.jpg', null, '', null, 'Kin', 'Bro', '9800001002', 'en', '[]'::jsonb, false, 'v1', 'idem-0');",
+            (seed_ids["owner1_uid"],),
+        ),
+        (
+            "select public.submit_tenant_onboarding_atomic(%s::uuid, 'No Stage', '10', '9800001001', 't2@example.com', 'Patna', 'Gaya', 'pan', 'ABCDE1234F', 'staging/not-there.jpg', null, '', null, 'Kin', 'Bro', '9800001002', 'en', '[]'::jsonb, true, 'v1', 'idem-0');",
+            (seed_ids["owner1_uid"],),
+        ),
+    ):
+        with pytest.raises(psycopg.Error):
+            with migrated_conn.transaction():
+                with migrated_conn.cursor() as cur:
+                    _set_jwt(cur, "authenticated", tenant2_uid, "tenant", {"owner_id": seed_ids["owner1_uid"]})
+                    cur.execute(bad_sql, bad_args)
+
+    # Stage real objects for tenant2_uid in tenant-docs storage.objects
+    doc_primary = f"staging/{tenant2_uid}/idem-ok/primary.jpg"
+    doc_member = f"staging/{tenant2_uid}/idem-ok/member.jpg"
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "authenticated", tenant2_uid, "tenant", {"owner_id": seed_ids["owner1_uid"]})
+            cur.execute(
+                "insert into storage.objects (bucket_id, name, owner) values ('tenant-docs', %s, %s::uuid), ('tenant-docs', %s, %s::uuid);",
+                (doc_primary, tenant2_uid, doc_member, tenant2_uid),
+            )
+
+            # Bad co-resident missing doc rolls back BOTH tenant & member rows atomically
+            with pytest.raises(psycopg.Error, match="CO_RESIDENT_REQUIRED"):
+                with migrated_conn.transaction():
+                    cur.execute(
+                        """
+                        select public.submit_tenant_onboarding_atomic(
+                          %s::uuid, 'Rollback Tenant', '22', '9800001001', 't2@example.com',
+                          'Patna', 'Gaya', 'pan', 'ABCDE1234F', %s,
+                          null, '', null, 'Kin', 'Bro', '9800001002', 'en',
+                          '[{"full_name":"Mem","relation":"Bro","age":20,"id_type":"voter_id","id_number":"VOT12345","id_doc_path":""}]'::jsonb,
+                          true, 'v1', 'idem-fail'
+                        );
+                        """,
+                        (seed_ids["owner1_uid"], doc_primary),
+                    )
+
+            cur.execute("select count(*) from public.tenants where auth_user_id = %s::uuid;", (tenant2_uid,))
+            assert cur.fetchone()[0] == 0
+
+            # Valid atomic onboarding with PAN (R04 non-Aadhaar ID without masked Aadhaar) + co-resident
+            cur.execute(
+                """
+                select (public.submit_tenant_onboarding_atomic(
+                  %s::uuid, 'Rohan PAN', '22', '9800001001', 't2@example.com',
+                  'Patna', 'Gaya', 'pan', 'ABCDE1234F', %s,
+                  null, '', null, 'Kin', 'Bro', '9800001002', 'en',
+                  %s::jsonb, true, 'v1', 'idem-ok'
+                )).id;
+                """,
+                (
+                    seed_ids["owner1_uid"],
+                    doc_primary,
+                    json.dumps([{"full_name": "Suresh Mem", "relation": "Brother", "age": 24, "id_type": "voter_id", "id_number": "VOT998877", "id_doc_path": doc_member}]),
+                ),
+            )
+            created_tid = str(cur.fetchone()[0])
+
+            # Retry with same idempotency_key returns SAME tenant ID without duplicating
+            cur.execute(
+                """
+                select (public.submit_tenant_onboarding_atomic(
+                  %s::uuid, 'Rohan PAN', '22', '9800001001', 't2@example.com',
+                  'Patna', 'Gaya', 'pan', 'ABCDE1234F', %s,
+                  null, '', null, 'Kin', 'Bro', '9800001002', 'en',
+                  %s::jsonb, true, 'v1', 'idem-ok'
+                )).id;
+                """,
+                (
+                    seed_ids["owner1_uid"],
+                    doc_primary,
+                    json.dumps([{"full_name": "Suresh Mem", "relation": "Brother", "age": 24, "id_type": "voter_id", "id_number": "VOT998877", "id_doc_path": doc_member}]),
+                ),
+            )
+            assert str(cur.fetchone()[0]) == created_tid
+            cur.execute("select primary_id_type, primary_id_number, aadhaar_number, consent_accepted_at is not null from public.tenants where id = %s::uuid;", (created_tid,))
+            row = cur.fetchone()
+            assert row[0] == "pan" and row[1] == "ABCDE1234F" and row[2] is None and row[3] is True
+
+    # Approved Owner1 sees FULL unmasked IDs and ID documents of own tenant & co-residents directly
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "authenticated", seed_ids["owner1_uid"], "owner")
+            cur.execute("select primary_id_number, aadhaar_number, primary_id_doc_path from public.tenants where id = %s::uuid;", (created_tid,))
+            t_vis = cur.fetchone()
+            assert t_vis == ("ABCDE1234F", None, doc_primary)
+
+            cur.execute("select id_number, id_doc_path from public.household_members where tenant_id = %s::uuid;", (created_tid,))
+            m_vis = cur.fetchone()
+            assert m_vis == ("VOT998877", doc_member)
+
+            cur.execute("select name from storage.objects where bucket_id = 'tenant-docs' and name in (%s, %s);", (doc_primary, doc_member))
+            assert {r[0] for r in cur.fetchall()} == {doc_primary, doc_member}
+
+            # Also check Owner1's existing Aadhaar tenant (tenant1_id)
+            cur.execute("select aadhaar_number from public.tenants where id = %s::uuid;", (seed_ids["tenant1_id"],))
+            assert cur.fetchone()[0] == "123412341234"
+
+    # Different approved owner (Owner2) and pending/unapproved owner CANNOT see Owner1's tenant, member, docs, or reveal RPC
+    for outsider_uid in (seed_ids["owner2_uid"], seed_ids["pending_owner_uid"]):
+        with migrated_conn.transaction():
+            with migrated_conn.cursor() as cur:
+                _set_jwt(cur, "authenticated", outsider_uid, "owner")
+                cur.execute("select count(*) from public.tenants where owner_id = %s::uuid;", (seed_ids["owner1_uid"],))
+                assert cur.fetchone()[0] == 0
+                cur.execute("select count(*) from public.household_members where tenant_id = %s::uuid;", (created_tid,))
+                assert cur.fetchone()[0] == 0
+                cur.execute("select count(*) from storage.objects where bucket_id = 'tenant-docs' and name in (%s, %s);", (doc_primary, doc_member))
+                assert cur.fetchone()[0] == 0
+                with pytest.raises(psycopg.Error, match="ACCESS_DENIED"):
+                    with migrated_conn.transaction():
+                        cur.execute("select public.reveal_tenant_sensitive_ids(%s::uuid);", (created_tid,))
+
+    # J01 / D10 masking helper & logged reveal by tenant self + admin audit check
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "authenticated", tenant2_uid, "tenant")
+            cur.execute("select public.mask_id_number('123456789012'), public.mask_id_number('ABCDE1234F');")
+            assert cur.fetchone() == ("XXXX-XXXX-9012", "******234F")
+            cur.execute("select public.reveal_tenant_sensitive_ids(%s::uuid);", (created_tid,))
+            rev = cur.fetchone()[0]
+            assert rev["primary_id_number"] == "ABCDE1234F"
+            assert rev["members"][0]["id_number"] == "VOT998877"
+
+            _set_jwt(cur, "authenticated", seed_ids["admin_uid"], "admin")
+            cur.execute("select count(*) from public.sensitive_access_logs where tenant_id = %s::uuid and viewer_user_id = %s::uuid;", (created_tid, tenant2_uid))
+            assert cur.fetchone()[0] == 1
+
+
+def test_phase3_retention_purge_schedule_r02(migrated_conn, seed_ids):
+    active_keep_id = str(uuid.uuid4())
+    exp_vac_id = str(uuid.uuid4())
+    keep_vac_id = str(uuid.uuid4())
+    null_ret_vac_id = str(uuid.uuid4())
+    exp_del_id = str(uuid.uuid4())
+    keep_del_id = str(uuid.uuid4())
+    null_res_del_id = str(uuid.uuid4())
+    old_abandoned_path = f"staging/{seed_ids['owner1_uid']}/idem-old/abandoned.jpg"
+    fresh_staging_path = f"staging/{seed_ids['owner1_uid']}/idem-fresh/recent.jpg"
+    ref_staging_path = f"staging/{seed_ids['owner1_uid']}/idem-ref/referenced.jpg"
+
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            cur.execute("set local role postgres;")
+            cur.execute("select setval('public.tenant_code_seq', 2500, true);")
+            cur.execute(
+                """
+                insert into public.tenants (
+                  id, owner_id, full_name, hometown, last_location, aadhaar_number, aadhaar_doc_path,
+                  emergency_contact_name, emergency_contact_phone, monthly_rent, approval_status,
+                  lifecycle_status, is_active, vacated_at, retention_until, deleted_at, restore_until
+                ) values
+                  (%s::uuid, %s::uuid, 'Active Kept', 'A', 'B', '111122223331', %s, 'Kin', '9800002000', 5000, 'approved', 'active', true, null, null, null, null),
+                  (%s::uuid, %s::uuid, 'Expired Vacated', 'A', 'B', '111122223333', %s, 'Kin', '9800002001', 5000, 'approved', 'active', true, null, null, null, null),
+                  (%s::uuid, %s::uuid, 'Fresh Vacated', 'A', 'B', '111122223334', 'keep/vac.jpg', 'Kin', '9800002002', 5000, 'approved', 'vacated', false, now() - interval '10 days', now() + interval '170 days', null, null),
+                  (%s::uuid, %s::uuid, 'Null Retention Vacated', 'A', 'B', '111122223337', 'keep/vac_null.jpg', 'Kin', '9800002005', 5000, 'approved', 'vacated', false, now() - interval '200 days', null, null, null),
+                  (%s::uuid, %s::uuid, 'Expired Deleted', 'A', 'B', '111122223335', %s, 'Kin', '9800002003', 5000, 'approved', 'deleted', false, null, null, now() - interval '20 days', now() - interval '2 days'),
+                  (%s::uuid, %s::uuid, 'Fresh Deleted', 'A', 'B', '111122223336', 'keep/del.jpg', 'Kin', '9800002004', 5000, 'approved', 'deleted', false, null, null, now() - interval '2 days', now() + interval '12 days'),
+                  (%s::uuid, %s::uuid, 'Null Restore Deleted', 'A', 'B', '111122223338', 'keep/del_null.jpg', 'Kin', '9800002006', 5000, 'approved', 'deleted', false, null, null, now() - interval '20 days', null);
+                """,
+                (
+                    active_keep_id, seed_ids["owner1_uid"], ref_staging_path,
+                    exp_vac_id, seed_ids["owner1_uid"], f"{exp_vac_id}/vac.jpg",
+                    keep_vac_id, seed_ids["owner1_uid"],
+                    null_ret_vac_id, seed_ids["owner1_uid"],
+                    exp_del_id, seed_ids["owner1_uid"], f"{exp_del_id}/del.jpg",
+                    keep_del_id, seed_ids["owner1_uid"],
+                    null_res_del_id, seed_ids["owner1_uid"],
+                ),
+            )
+            # Log due + payment while active, then vacate cleanly past 6-month retention
+            cur.execute("select public.ensure_single_month_due(%s::uuid, %s::uuid, '2026-06');", (exp_vac_id, seed_ids["owner1_uid"]))
+            cur.execute(
+                "insert into public.payments (tenant_id, owner_id, billing_month, expected_rent, amount_paid, payment_method, logged_by_role, approval_status) values (%s::uuid, %s::uuid, '2026-06', 5000, 5000, 'cash', 'owner', 'approved');",
+                (exp_vac_id, seed_ids["owner1_uid"]),
+            )
+            cur.execute(
+                "update public.tenants set lifecycle_status = 'vacated', is_active = false, vacated_at = now() - interval '190 days', retention_until = now() - interval '1 day' where id = %s::uuid;",
+                (exp_vac_id,),
+            )
+            for name in (f"{exp_vac_id}/vac.jpg", f"{exp_del_id}/del.jpg"):
+                cur.execute("insert into storage.objects (bucket_id, name) values ('tenant-docs', %s);", (name,))
+            # Handoffs, IP limits, lockouts: mix of expired (must purge) and active/recent (MUST NOT purge)
+            cur.execute(
+                """
+                insert into public.oauth_handoffs (id, payload, expires_at) values
+                  ('old-h1', '{}'::jsonb, now() - interval '1 hour'),
+                  ('keep-h2', '{}'::jsonb, now() + interval '1 hour');
+                """
+            )
+            cur.execute(
+                """
+                insert into public.auth_ip_rate_limits (ip_key, failures, last_attempt_at) values
+                  ('old_ip_h', 5, now() - interval '8 days'),
+                  ('recent_ip_h', 2, now() - interval '1 day');
+                """
+            )
+            cur.execute(
+                """
+                insert into public.auth_lockouts (identifier, consecutive_failures, unlocked_at) values
+                  ('old_unlocked', 3, now() - interval '35 days'),
+                  ('recent_unlocked', 3, now() - interval '5 days'),
+                  ('still_locked', 3, null);
+                """
+            )
+            cur.execute(
+                """
+                insert into storage.objects (bucket_id, name, created_at) values
+                  ('tenant-docs', %s, now() - interval '30 hours'),
+                  ('tenant-docs', %s, now() - interval '2 hours'),
+                  ('tenant-docs', %s, now() - interval '30 hours');
+                """,
+                (old_abandoned_path, fresh_staging_path, ref_staging_path),
+            )
+
+    # Non-service/non-admin user cannot execute purge_expired_retention_data
+    with pytest.raises(psycopg.Error):
+        with migrated_conn.transaction():
+            with migrated_conn.cursor() as cur:
+                _set_jwt(cur, "authenticated", seed_ids["owner1_uid"], "owner")
+                cur.execute("select public.purge_expired_retention_data(now());")
+
+    # Dry run is the DEFAULT (single-arg call & p_dry_run=true): previews counts/paths without deleting ANYTHING
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "service_role")
+            cur.execute("select public.purge_expired_retention_data(now());")
+            dry_summary = cur.fetchone()[0]
+            assert dry_summary["dry_run"] is True
+            assert dry_summary["purged_vacated_count"] == 1
+            assert dry_summary["purged_deleted_count"] == 1
+            assert dry_summary["purged_handoffs_count"] >= 1
+            assert dry_summary["purged_ip_limits_count"] >= 1
+            assert dry_summary["purged_lockouts_count"] >= 1
+            assert dry_summary["purged_abandoned_uploads_count"] == 1
+            assert old_abandoned_path in dry_summary["abandoned_upload_paths"]
+            assert fresh_staging_path not in dry_summary["abandoned_upload_paths"]
+            assert ref_staging_path not in dry_summary["abandoned_upload_paths"]
+
+            # Everything still exists in tables after dry run!
+            cur.execute(
+                "select count(*) from public.tenants where id in (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid);",
+                (active_keep_id, exp_vac_id, keep_vac_id, null_ret_vac_id, exp_del_id, keep_del_id, null_res_del_id),
+            )
+            assert cur.fetchone()[0] == 7
+            cur.execute("select count(*) from public.oauth_handoffs where id in ('old-h1', 'keep-h2');")
+            assert cur.fetchone()[0] == 2
+            cur.execute("select count(*) from public.auth_ip_rate_limits where ip_key in ('old_ip_h', 'recent_ip_h');")
+            assert cur.fetchone()[0] == 2
+            cur.execute("select count(*) from public.auth_lockouts where identifier in ('old_unlocked', 'recent_unlocked', 'still_locked');")
+            assert cur.fetchone()[0] == 3
+
+    # Explicit apply (p_dry_run = false) deletes ONLY expired rows and preserves all non-expired rows
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "service_role")
+            cur.execute("select public.purge_expired_retention_data(now(), false);")
+            summary = cur.fetchone()[0]
+            assert summary["dry_run"] is False
+            assert summary["purged_vacated_count"] == 1
+            assert summary["purged_deleted_count"] == 1
+            assert summary["purged_handoffs_count"] >= 1
+            assert summary["purged_abandoned_uploads_count"] == 1
+            assert set(summary["purged_doc_paths"]) >= {f"{exp_vac_id}/vac.jpg", f"{exp_del_id}/del.jpg"}
+            assert summary["abandoned_upload_paths"] == [old_abandoned_path]
+
+            cur.execute(
+                "select id::text from public.tenants where id in (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid);",
+                (active_keep_id, exp_vac_id, keep_vac_id, null_ret_vac_id, exp_del_id, keep_del_id, null_res_del_id),
+            )
+            remaining = {r[0] for r in cur.fetchall()}
+            # Expired rows are scrubbed, not deleted, so payment history survives.
+            assert len(remaining) == 7
+            cur.execute("select id::text from public.tenants where lifecycle_status = 'purged';")
+            assert {r[0] for r in cur.fetchall()} == {exp_vac_id, exp_del_id}
+
+            cur.execute("select id from public.oauth_handoffs where id in ('old-h1', 'keep-h2');")
+            assert [r[0] for r in cur.fetchall()] == ["keep-h2"]
+            cur.execute("select ip_key from public.auth_ip_rate_limits where ip_key in ('old_ip_h', 'recent_ip_h');")
+            assert [r[0] for r in cur.fetchall()] == ["recent_ip_h"]
+            cur.execute("select identifier from public.auth_lockouts where identifier in ('old_unlocked', 'recent_unlocked', 'still_locked') order by identifier;")
+            assert [r[0] for r in cur.fetchall()] == ["recent_unlocked", "still_locked"]
+
+
+def test_0017_internal_ledger_helpers_locked_down(migrated_conn, seed_ids):
+    # 0017: effective_rent_record(uuid, date) is revoked from public, anon, authenticated
+    for role_args in (("anon", None, None), ("authenticated", seed_ids["owner1_uid"], "owner"), ("authenticated", seed_ids["tenant1_uid"], "tenant")):
+        with pytest.raises(psycopg.Error, match="permission denied"):
+            with migrated_conn.transaction():
+                with migrated_conn.cursor() as cur:
+                    _set_jwt(cur, *role_args)
+                    cur.execute("select public.effective_rent_record(%s::uuid, current_date);", (seed_ids["tenant1_id"],))
+
+    # ensure_single_month_due rejects other owners / other tenants / wrong owner_id
+    with pytest.raises(psycopg.Error, match="ACCESS_DENIED"):
+        with migrated_conn.transaction():
+            with migrated_conn.cursor() as cur:
+                _set_jwt(cur, "authenticated", seed_ids["owner2_uid"], "owner")
+                cur.execute("select public.ensure_single_month_due(%s::uuid, %s::uuid, '2026-08');", (seed_ids["tenant1_id"], seed_ids["owner1_uid"]))
+
+    with pytest.raises(psycopg.Error, match="ACCESS_DENIED"):
+        with migrated_conn.transaction():
+            with migrated_conn.cursor() as cur:
+                _set_jwt(cur, "authenticated", seed_ids["tenant2_uid"], "tenant")
+                cur.execute("select public.ensure_single_month_due(%s::uuid, %s::uuid, '2026-08');", (seed_ids["tenant1_id"], seed_ids["owner1_uid"]))
+
+    # Tenant calling outside allowed billing month window [-24, +2] fails with PAYMENT_BAD_MONTH
+    with pytest.raises(psycopg.Error, match="PAYMENT_BAD_MONTH"):
+        with migrated_conn.transaction():
+            with migrated_conn.cursor() as cur:
+                _set_jwt(cur, "authenticated", seed_ids["tenant1_uid"], "tenant")
+                cur.execute("select public.ensure_single_month_due(%s::uuid, %s::uuid, '2099-01');", (seed_ids["tenant1_id"], seed_ids["owner1_uid"]))
+
+    # Assigned approved owner succeeds for their own tenant
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "authenticated", seed_ids["owner1_uid"], "owner")
+            cur.execute("select public.ensure_single_month_due(%s::uuid, %s::uuid, '2026-08');", (seed_ids["tenant1_id"], seed_ids["owner1_uid"]))
+            assert cur.fetchone()[0] is not None
+
+
+def test_owner_keeps_access_after_editing_settings(migrated_conn, seed_ids):
+    # Owner updates non-identity settings (preferred_language, initial consent, and no-op save)
+    # and MUST keep approval_status = 'approved', is_approved_active_owner() = true, and tenant access.
+    with migrated_conn.transaction():
+        with migrated_conn.cursor() as cur:
+            _set_jwt(cur, "authenticated", seed_ids["owner1_uid"], "owner")
+            cur.execute(
+                """
+                update public.owners
+                set full_name = full_name,
+                    phone = phone,
+                    property_name = property_name,
+                    property_address = property_address,
+                    preferred_language = 'hi',
+                    consent_accepted_at = now(),
+                    privacy_notice_version = '2026-04-v1'
+                where id = %s::uuid
+                returning approval_status, preferred_language;
+                """,
+                (seed_ids["owner1_uid"],),
+            )
+            status_after, lang_after = cur.fetchone()
+            assert status_after == "approved"
+            assert lang_after == "hi"
+
+            cur.execute("select public.is_approved_active_owner();")
+            assert cur.fetchone()[0] is True
+
+            cur.execute("select count(*) from public.tenants where owner_id = %s::uuid;", (seed_ids["owner1_uid"],))
+            assert cur.fetchone()[0] >= 1
+
+            # Trying to submit approval_status directly (old Android bug) is rejected by DB trigger
+            with pytest.raises(psycopg.Error, match="OWNER_FORBIDDEN_FIELDS"):
+                with migrated_conn.transaction():
+                    cur.execute("update public.owners set approval_status = 'pending' where id = %s::uuid;", (seed_ids["owner1_uid"],))
+
+
+
+
+def _as(conn, sql, args=(), role="postgres", uid=None, app=None):
+    """Run one statement as a given caller; returns rows or rowcount."""
+    with conn.transaction():
+        with conn.cursor() as cur:
+            if role != "postgres":
+                _set_jwt(cur, role, uid, app)
+            cur.execute(sql, args)
+            rows = cur.fetchall() if cur.description else cur.rowcount
+            cur.execute("reset role;")
+            return rows
+
+
+def _new_owner_and_tenant(conn, phone_o, phone_t, idem=""):
+    owner, user, tid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    for uid, role in ((owner, "owner"), (user, "tenant")):
+        _as(conn, "insert into auth.users (id, email, raw_app_meta_data) values (%s, %s, %s::jsonb)",
+            (uid, f"{uid}@example.com", json.dumps({"role": role})))
+    _as(conn, "insert into public.owners (id, owner_code, full_name, property_name, phone, email, approval_status, is_active) "
+        "values (%s, %s, 'Owner X', 'Home', %s, %s, 'approved', true)", (owner, f"OWN-T{phone_o}", phone_o, f"{owner}@example.com"))
+    _as(conn, """insert into public.tenants (id, owner_id, auth_user_id, full_name, phone, email, room_number, hometown,
+          last_location, aadhaar_number, aadhaar_doc_path, secondary_id_type, secondary_id_number, secondary_id_doc_path,
+          emergency_contact_name, emergency_contact_relation, emergency_contact_phone, monthly_rent,
+          approval_status, idempotency_key)
+        values (%s, %s, %s, 'Full Name', %s, %s, '7B', 'Home Town', 'Last Place', '123456789012', %s, 'pan',
+          'ABCDE1234F', %s, 'Kin Name', 'Brother', '9600000009', 7000, 'approved', %s)""",
+        (tid, owner, user, phone_t, f"{user}@example.com", f"{tid}/id.jpg", f"{tid}/pan.jpg", idem))
+    return owner, user, tid
+
+
+def _file(conn, name, age="0 hours"):
+    _as(conn, "insert into storage.objects (bucket_id, name, created_at) values ('tenant-docs', %s, now() - %s::interval)",
+        (name, age))
+
+
+def test_0019_purge_keeps_money_history_and_removes_personal_data(migrated_conn, seed_ids):
+    c = migrated_conn
+    owner, user, tid = _new_owner_and_tenant(c, "9111100001", "9111100002", idem="k1")
+    other_owner, other_user, other = _new_owner_and_tenant(c, "9111100003", "9111100004")
+    replaced = f"staging/{user}/old/replaced.jpg"
+    member_file = f"{tid}/member.jpg"
+    proof = f"{tid}/proof.jpg"
+    staged = f"staging/{owner}/k1/extra.jpg"
+    foreign = f"{other}/id.jpg"
+    for name in (f"{tid}/id.jpg", f"{tid}/pan.jpg", f"{tid}/unlisted.jpg", member_file, proof, staged, foreign):
+        _file(c, name)
+    _file(c, replaced, "30 days")
+
+    # A replaced staged file must survive the 24h sweep during retention.
+    _as(c, "update public.tenants set secondary_id_doc_path = %s where id = %s", (replaced, tid))
+    _as(c, "update public.tenants set secondary_id_doc_path = %s where id = %s", (f"{tid}/pan.jpg", tid))
+    preview = _as(c, "select public.purge_expired_retention_data(now(), true)", role="service_role")[0][0]
+    assert replaced not in preview["abandoned_upload_paths"]
+
+    _as(c, "insert into public.household_members (tenant_id, full_name, relation, id_type, id_number, id_doc_path, status) "
+        "values (%s, 'Member', 'Son', 'other', 'M-1234', %s, 'approved')", (tid, member_file))
+    _as(c, "insert into public.payments (tenant_id, owner_id, billing_month, expected_rent, amount_paid, payment_method, "
+        "transaction_id, screenshot_path, reference_note, logged_by_role) values (%s, %s, "
+        "to_char(now(), 'YYYY-MM'), 7000, 7000, 'upi', 'TXN-PURGE-1', %s, 'called me on 9111100002', 'owner')",
+        (tid, owner, proof), "authenticated", owner, "owner")
+    # A record that points at someone else's file must not get that file deleted.
+    _as(c, "update public.tenants set primary_id_doc_path = %s, aadhaar_doc_path = %s where id = %s", (foreign, foreign, tid))
+    _as(c, "update public.tenants set lifecycle_status = 'vacated', is_active = false, vacated_at = now() - interval '200 days', "
+        "retention_until = now() - interval '1 day' where id = %s", (tid,))
+
+    res = _as(c, "select public.purge_expired_retention_data(now(), false)", role="service_role")[0][0]
+    assert {f"{tid}/id.jpg", f"{tid}/pan.jpg", f"{tid}/unlisted.jpg", member_file, proof, staged, replaced} <= set(res["purged_doc_paths"])
+    assert foreign not in res["purged_doc_paths"]
+    assert user in res["purged_auth_user_ids"]
+
+    row = _as(c, "select full_name, room_number, lifecycle_status, phone, email, aadhaar_number, primary_id_number, "
+                 "secondary_id_number, emergency_contact_phone, hometown, auth_user_id from public.tenants where id = %s", (tid,))[0]
+    assert row == ("Full Name", "7B", "purged", None, None, None, "", "", None, "", None)
+    pay = _as(c, "select amount_paid, transaction_id, screenshot_path, reference_note from public.payments where tenant_id = %s", (tid,))[0]
+    assert (float(pay[0]), pay[1], pay[2], pay[3]) == (7000.0, "TXN-PURGE-1", None, "")
+    assert _as(c, "select count(*) from public.payment_events where tenant_id = %s and "
+                  "(new_data ? 'screenshot_path' or new_data ? 'reference_note')", (tid,))[0][0] == 0
+    assert _as(c, "select count(*) from public.payment_events where tenant_id = %s", (tid,))[0][0] >= 1
+    assert _as(c, "select count(*) from public.monthly_dues where tenant_id = %s", (tid,))[0][0] >= 1
+    assert _as(c, "select count(*) from public.rent_history where tenant_id = %s", (tid,))[0][0] >= 1
+    assert _as(c, "select count(*) from public.household_members where tenant_id = %s", (tid,))[0][0] == 0
+    # Owner still sees the history; a second run does not purge the row again.
+    assert _as(c, "select count(*) from public.payments", (), "authenticated", owner, "owner")[0][0] == 1
+    again = _as(c, "select public.purge_expired_retention_data(now(), false)", role="service_role")[0][0]
+    assert again["purged_vacated_count"] == 0
+
+    # Nothing was actually removed yet, so everything stays queued for retry.
+    assert proof in again["purged_doc_paths"] and user in again["purged_auth_user_ids"]
+    state = _as(c, "select public.confirm_retention_deletions('boom')", role="service_role")[0][0]
+    assert state["files_pending"] >= 7 and state["logins_pending"] >= 1
+    _as(c, "delete from storage.objects where name = any(%s)", (again["purged_doc_paths"],))
+    _as(c, "delete from auth.users where id = %s", (user,))
+    state = _as(c, "select public.confirm_retention_deletions()", role="service_role")[0][0]
+    assert state == {"files_pending": 0, "logins_pending": 0}
+    assert _as(c, "select count(*) from storage.objects where name = %s", (foreign,))[0][0] == 1
+
+
+def test_0019_purge_helpers_are_not_reachable_by_users(migrated_conn, seed_ids):
+    c = migrated_conn
+    for sql in ("select public.confirm_retention_deletions()",
+                "select public.purge_expired_retention_data(now(), false)",
+                "select * from public.retention_storage_deletions",
+                "select * from public.tenant_doc_refs",
+                "select public.get_tenant_ledger_impl(null::uuid, null, null)"):
+        with pytest.raises(psycopg.Error, match="permission denied"):
+            _as(c, sql, (), "authenticated", seed_ids["owner1_uid"], "owner")
+    # Setting the purge flag does not switch the guards off for a normal user.
+    with pytest.raises(psycopg.Error):
+        with c.transaction():
+            with c.cursor() as cur:
+                _set_jwt(cur, "authenticated", seed_ids["owner1_uid"], "owner")
+                cur.execute("select set_config('app.retention_purge', '1', true)")
+                cur.execute("update public.payments set amount_paid = 1")
+                assert cur.rowcount == 0
+                raise psycopg.DataError("no rows were visible to change")
+
+
+def test_0019_pending_owner_can_read_but_not_write(migrated_conn, seed_ids):
+    c = migrated_conn
+    owner, user, tid = _new_owner_and_tenant(c, "9222200001", "9222200002")
+    _file(c, f"{tid}/id.jpg")
+    who = ("authenticated", owner, "owner")
+    status = lambda: _as(c, "select approval_status from public.owners where id = %s", (owner,))[0][0]
+
+    _as(c, "update public.owners set property_name = 'Renamed', property_address = 'New road' where id = %s", (owner,), *who)
+    assert status() == "approved"
+    _as(c, "update public.owners set full_name = 'New Name' where id = %s", (owner,), *who)
+    assert status() == "pending"
+
+    def visible():
+        return (_as(c, "select count(*) from public.tenants", (), *who)[0][0],
+                _as(c, "select count(*) from storage.objects where name = %s", (f"{tid}/id.jpg",), *who)[0][0])
+
+    assert visible() == (1, 1)
+    assert _as(c, "select public.get_tenant_ledger(%s::uuid)", (tid,), *who)[0][0]
+    assert _as(c, "select public.reveal_tenant_sensitive_ids(%s::uuid)", (tid,), *who)[0][0]
+    assert _as(c, "update public.tenants set room_number = '9' where id = %s", (tid,), *who) == 0
+    with pytest.raises(psycopg.Error):
+        _as(c, "select public.owner_update_rent(%s::uuid, 1::numeric)", (tid,), *who)
+
+    for blocked in ("update public.owners set approval_status = 'rejected' where id = %s",
+                    "update public.owners set approval_status = 'approved', is_active = false where id = %s"):
+        _as(c, blocked, (owner,))
+        assert visible() == (0, 0)
+        for rpc in ("select public.get_tenant_ledger(%s::uuid)", "select public.reveal_tenant_sensitive_ids(%s::uuid)"):
+            with pytest.raises(psycopg.Error, match="ACCESS_DENIED"):
+                _as(c, rpc, (tid,), *who)
+        with pytest.raises(psycopg.Error, match="ACCESS_DENIED"):
+            _as(c, "select public.get_payments_page()", (), *who)
+
+
+def test_0019_owner_cannot_grant_themselves_read_access(migrated_conn, seed_ids):
+    c = migrated_conn
+    uid = str(uuid.uuid4())
+    _as(c, "insert into auth.users (id, email, raw_app_meta_data) values (%s, %s, '{\"role\":\"owner\"}'::jsonb)",
+        (uid, f"{uid}@example.com"))
+    # Sign up while claiming to be approved already.
+    _as(c, "insert into public.owners (id, owner_code, full_name, property_name, phone, email, approval_status, is_active, was_approved) "
+        "values (%s, 'OWN-SELF', 'Self', 'Home', '9333300001', %s, 'approved', true, true)",
+        (uid, f"{uid}@example.com"), "authenticated", uid, "owner")
+    assert _as(c, "select approval_status, was_approved from public.owners where id = %s", (uid,))[0] == ("pending", False)
+    _as(c, "update public.owners set was_approved = true where id = %s", (uid,), "authenticated", uid, "owner")
+    assert _as(c, "select public.is_owner_read_eligible()", (), "authenticated", uid, "owner")[0][0] is False
+    assert _as(c, "select public.is_approved_active_owner()", (), "authenticated", uid, "owner")[0][0] is False
+
+
+def test_0019_keeps_the_inactive_tenant_status(migrated_conn, seed_ids):
+    c = migrated_conn
+    _, _, tid = _new_owner_and_tenant(c, "9444400001", "9444400002")
+    for value in ("inactive", "active"):
+        assert _as(c, "update public.tenants set lifecycle_status = %s where id = %s", (value, tid), role="service_role") == 1

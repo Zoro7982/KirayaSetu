@@ -24,11 +24,12 @@ from ui_helpers import (
     save_session,
     scroll_col,
     show_api_error,
+    show_privacy_dialog,
     show_snack,
     text_field,
     wrap_row,
 )
-from validators import normalize_phone
+from validators import PRIVACY_NOTICE_VERSION, normalize_phone
 
 
 def _is_valid_email(val: str) -> bool:
@@ -411,7 +412,7 @@ async def render_login_screen(
         border_radius=10,
         bgcolor="#FCE8E6",
         border=ft.border.all(1, "#F4B8B5"),
-        content=lock_txt,
+        content=ft.Column([lock_txt, ft.Text(t("lockout_recovery_help", lang), size=12, color=NAVY)], tight=True, spacing=4),
     )
     login_btn = ft.FilledButton(content=t("login", lang), bgcolor=BLUE, color="#FFFFFF", expand=True)
     google_btn = ft.OutlinedButton(
@@ -459,6 +460,7 @@ async def render_login_screen(
             left -= 1
         if screen_active["flag"]:
             lock_box.visible = False
+            login_btn.disabled = False
             validator.refresh(update_page=True)
 
     async def handle_google_payload(payload: Dict[str, Any]) -> None:
@@ -608,6 +610,15 @@ async def render_login_screen(
                     )
                 ],
             ),
+            ft.Row(
+                alignment=ft.MainAxisAlignment.CENTER,
+                controls=[
+                    ft.TextButton(
+                        content=ft.Text(t("privacy_policy", lang), size=11, color=BLUE),
+                        on_click=lambda _: show_privacy_dialog(state),
+                    )
+                ],
+            ),
         ]
     )
 
@@ -633,6 +644,7 @@ async def render_register_tenant_screen(
     phone_f = int_field(t("mobile", lang) + " *", max_length=10)
     email_f = text_field(t("email_addr", lang) + " *")
     pwd_f = text_field(t("password_min6", lang) + " *", password=True)
+    consent_cb = ft.Checkbox(label=t("privacy_consent_label", lang), value=False)
     busy = ft.ProgressBar(visible=False)
     submit_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=GREEN, color="#FFFFFF")
     body = scroll_col([])
@@ -667,10 +679,11 @@ async def render_register_tenant_screen(
             FieldRule("rt_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
             FieldRule("rt_email", email_f, lambda: _is_valid_email(email_f.value or ""), "Enter a valid Email ID.", "सही ईमेल पता डालें।"),
             FieldRule("rt_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 8, "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का हो।"),
+            FieldRule("rt_consent", consent_cb, lambda: bool(consent_cb.value), "Accept Privacy & Data Consent notice.", "गोपनीयता सहमति स्वीकार करें।"),
         ],
     )
     validator_holder["v"] = validator
-    validator.bind(owner_dd, name_f, phone_f, email_f, pwd_f)
+    validator.bind(owner_dd, name_f, phone_f, email_f, pwd_f, consent_cb)
     validator.refresh(update_page=False)
 
     async def submit(_e: ft.ControlEvent) -> None:
@@ -690,6 +703,8 @@ async def render_register_tenant_screen(
                     "email": em,
                     "password": pwd_f.value or "",
                     "redirect_to": f"{load_web_url()}/auth/callback",
+                    "consent_accepted": True,
+                    "privacy_notice_version": PRIVACY_NOTICE_VERSION,
                 },
             )
             show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification link sent!"))
@@ -715,6 +730,8 @@ async def render_register_tenant_screen(
             phone_f,
             email_f,
             pwd_f,
+            consent_cb,
+            ft.TextButton(content=ft.Text(t("privacy_policy", lang), size=12, color=BLUE), on_click=lambda _: show_privacy_dialog(state)),
             busy,
             wrap_row(
                 [
@@ -742,6 +759,7 @@ async def render_register_owner_screen(
     phone_f = int_field(t("mobile", lang) + " *", max_length=10)
     email_f = text_field(t("email_addr", lang) + " *")
     pwd_f = text_field(t("password_min6", lang) + " *", password=True)
+    consent_cb = ft.Checkbox(label=t("privacy_consent_label", lang), value=False)
     busy = ft.ProgressBar(visible=False)
     submit_btn = ft.FilledButton(content=t("save_submit", lang), bgcolor=BLUE, color="#FFFFFF")
     body = scroll_col([])
@@ -776,9 +794,10 @@ async def render_register_owner_screen(
             FieldRule("ro_phone", phone_f, lambda: len(normalize_phone(phone_f.value or "")) == 10, "Enter 10-digit mobile number.", "10 अंकों का मोबाइल नंबर डालें।"),
             FieldRule("ro_email", email_f, lambda: _is_valid_email(email_f.value or ""), "Enter a valid Email ID.", "सही ईमेल पता डालें।"),
             FieldRule("ro_pwd", pwd_f, lambda: len((pwd_f.value or "")) >= 8, "Password must be at least 8 characters.", "पासवर्ड कम से कम 8 अक्षरों का हो।"),
+            FieldRule("ro_consent", consent_cb, lambda: bool(consent_cb.value), "Accept Privacy & Data Consent notice.", "गोपनीयता सहमति स्वीकार करें।"),
         ],
     )
-    validator.bind(name_f, prop_f, phone_f, email_f, pwd_f)
+    validator.bind(name_f, prop_f, phone_f, email_f, pwd_f, consent_cb)
     validator.refresh(update_page=False)
 
     async def submit(_e: ft.ControlEvent) -> None:
@@ -800,6 +819,8 @@ async def render_register_owner_screen(
                     "password": pwd_f.value or "",
                     "preferred_language": lang,
                     "redirect_to": f"{load_web_url()}/auth/callback",
+                    "consent_accepted": True,
+                    "privacy_notice_version": PRIVACY_NOTICE_VERSION,
                 },
             )
             show_snack(state, res.get("message_hi" if lang == "hi" else "message", "Verification link sent!"))
@@ -825,6 +846,8 @@ async def render_register_owner_screen(
             phone_f,
             email_f,
             pwd_f,
+            consent_cb,
+            ft.TextButton(content=ft.Text(t("privacy_policy", lang), size=12, color=BLUE), on_click=lambda _: show_privacy_dialog(state)),
             busy,
             wrap_row(
                 [

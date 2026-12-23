@@ -31,7 +31,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "hi": "केवल JPG या PDF फ़ाइल (अधिकतम 2 MB)",
     },
     # Auth / Login / Registration
-    "login_title": {"en": "Login with Email or Google", "hi": "ईमेल या Google से लॉग इन करें"},
+    "login_title": {"en": "Sign in", "hi": "साइन इन करें"},
     "mobile_number": {"en": "10-Digit Mobile Number (Contact)", "hi": "10 अंकों का मोबाइल नंबर (संपर्क)"},
     "pin_4_digit": {"en": "Password (min 8 characters)", "hi": "पासवर्ड (कम से कम 8 अक्षर)"},
     "login_btn": {"en": "Login", "hi": "लॉग इन करें"},
@@ -297,6 +297,28 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "admin_locked_accounts": {"en": "Locked Accounts (Brute-Force Protection)", "hi": "लॉक किए गए खाते (पासवर्ड सुरक्षा)"},
     "admin_unlock_btn": {"en": "Remove Lock", "hi": "लॉक हटाएँ"},
     "no_locked_accounts": {"en": "No accounts are currently locked or failing login.", "hi": "वर्तमान में कोई खाता लॉक नहीं है।"},
+    # Phase 3: Approved IDs (R04), Privacy/Consent (B15), Lockout Recovery (B03), ID Reveal (J01/D10)
+    "primary_id_type": {"en": "Approved ID Card Type *", "hi": "मान्य पहचान पत्र का प्रकार *"},
+    "primary_id_number": {"en": "ID Card Number *", "hi": "पहचान पत्र नंबर *"},
+    "primary_id_upload": {"en": "Upload Approved ID (JPG / PDF, max 2 MB)", "hi": "मान्य पहचान पत्र अपलोड करें (JPG / PDF, अधिकतम 2 MB)"},
+    "privacy_notice_title": {"en": "Privacy Notice & Data Retention", "hi": "गोपनीयता सूचना और डेटा संरक्षण नियम"},
+    "privacy_policy_link": {"en": "Privacy & Data Policy", "hi": "गोपनीयता नीति"},
+    "privacy_consent_label": {
+        "en": "I agree to store my identity and rent records securely for tenancy verification and billing, per the Privacy Notice.",
+        "hi": "मैं किरायेदारी सत्यापन और बिलिंग के लिए अपने पहचान व किराया रिकॉर्ड सुरक्षित रखने की सहमति देता/देती हूँ।",
+    },
+    "reveal_ids_btn": {"en": "Reveal Full ID Numbers", "hi": "पूरा पहचान पत्र नंबर देखें"},
+    "masked_id_note": {"en": "ID numbers are masked here. Open Reveal on your detail screen if needed.", "hi": "यहाँ पहचान पत्र नंबर छिपाए गए हैं। ज़रूरत होने पर विवरण स्क्रीन से पूरा नंबर देखें।"},
+    "lockout_recovery_help": {
+        "en": "Wait for the cooldown timer to expire, reset your password via email, or contact your Property Owner / Admin to unlock 24-hour locks.",
+        "hi": "कृपया टाइमर समाप्त होने की प्रतीक्षा करें, ईमेल से पासवर्ड रीसेट करें, या 24-घंटे का लॉक हटाने के लिए मकान मालिक / एडमिन से संपर्क करें।",
+    },
+    "show_pwd": {"en": "Show", "hi": "दिखाएँ"},
+    "hide_pwd": {"en": "Hide", "hi": "छिपाएँ"},
+    "create_account_heading": {"en": "New to KirayaSetu?", "hi": "KirayaSetu पर नए हैं?"},
+    "live_alone_choice": {"en": "I live alone (0 others)", "hi": "मैं अकेले रहता/रहती हूँ (0 लोग)"},
+    "live_with_others_choice": {"en": "Others live with me", "hi": "मेरे साथ अन्य लोग रहते हैं"},
+    "quick_actions": {"en": "Quick Actions", "hi": "त्वरित कार्य"},
 }
 
 

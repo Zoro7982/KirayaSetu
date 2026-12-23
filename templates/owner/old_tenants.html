@@ -1,46 +1,46 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="card">
-  <div class="row-between">
-    <div>
-      <h2 class="card-title" style="margin:0;">{{ t('nav_old_tenants') }} ({{ old_tenants|length }})</h2>
-      <p class="muted" style="margin:4px 0 0 0;">
-        {{ 'खाली कर चुके किरायेदारों का डेटा मालिक के लिए 6 महीने तक सुरक्षित रहता है।' if lang == 'hi' else 'Vacated tenant records are retained here for the Owner for 6 months. Their login accounts are deleted.' }}
-      </p>
-    </div>
-    <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">{{ t('nav_old_tenants') }} ({{ old_tenants|length }})</h1>
+    <p class="page-subtitle">
+      {{ 'खाली कर चुके किरायेदारों का डेटा मालिक के लिए 6 महीने तक सुरक्षित रहता है।' if lang == 'hi' else 'Vacated tenant records are retained here for the Owner for 6 months. Their login accounts are deleted.' }}
+    </p>
   </div>
+  <a href="/owner" class="btn btn-outline btn-sm">{{ t('back') }}</a>
 </div>
 
-{% if not old_tenants %}
-<div class="card muted">
-  {{ 'कोई पुराना किरायेदार रिकॉर्ड नहीं है।' if lang == 'hi' else 'No vacated tenants in the last 6 months.' }}
-</div>
-{% endif %}
+<section class="card" aria-label="{{ t('nav_old_tenants') }}">
+  {% if not old_tenants %}
+    <p class="muted" style="margin:0;">
+      {{ 'कोई पुराना किरायेदार रिकॉर्ड नहीं है।' if lang == 'hi' else 'No vacated tenants in the last 6 months.' }}
+    </p>
+  {% endif %}
 
-{% for item in old_tenants %}
-<div class="tenant-item">
-  <div class="row-between">
-    <div>
-      <a href="/owner/tenants/{{ item.id }}" style="font-size:18px;font-weight:800;color:#0b2545;text-decoration:underline;">
-        {{ item.full_name }}
-      </a>
-      {% if item.room_number %}
-        <span class="badge badge-info">{{ t('room_number') }}: {{ item.room_number }}</span>
-      {% endif %}
-      <div class="muted">
-        {{ item.tenant_code }} &bull; {{ t('mobile_number') }}: {{ item.phone or '-' }}
-        &bull; {{ t('hometown') }}: {{ item.hometown }}
+  {% for item in old_tenants %}
+  <div class="tenant-item">
+    <div class="row-between">
+      <div>
+        <a href="/owner/tenants/{{ item.id }}" style="font-size:17px;font-weight:800;color:var(--text);text-decoration:underline;">
+          {{ item.full_name }}
+        </a>
+        {% if item.room_number %}
+          <span class="badge badge-info">{{ t('room_number') }}: {{ item.room_number }}</span>
+        {% endif %}
+        <div class="muted" style="font-size:13px;margin-top:3px;">
+          {{ item.tenant_code }} &bull; {{ t('mobile_number') }}: {{ item.phone or '-' }}
+          &bull; {{ t('hometown') }}: {{ item.hometown }}
+        </div>
+        <div class="muted" style="font-size:13px;margin-top:4px;">
+          {{ 'खाली करने की तारीख:' if lang == 'hi' else 'Vacated:' }} <strong>{{ (item.vacated_at or '')[:10] }}</strong>
+          &bull; {{ 'डेटा सुरक्षित रहेगा:' if lang == 'hi' else 'Saved until:' }} <strong>{{ (item.retention_until or '')[:10] }}</strong>
+        </div>
       </div>
-      <div class="muted" style="font-size:13px;margin-top:4px;">
-        {{ 'खाली करने की तारीख:' if lang == 'hi' else 'Vacated:' }} <strong>{{ (item.vacated_at or '')[:10] }}</strong>
-        &bull; {{ 'डेटा सुरक्षित रहेगा:' if lang == 'hi' else 'Saved until:' }} <strong>{{ (item.retention_until or '')[:10] }}</strong>
-      </div>
+      <span class="badge badge-rejected">{{ 'खाली किया' if lang == 'hi' else 'Vacated' }}</span>
     </div>
-    <span class="badge badge-rejected">{{ 'खाली किया' if lang == 'hi' else 'Vacated' }}</span>
   </div>
-</div>
-{% endfor %}
+  {% endfor %}
+</section>
 
 {% endblock %}

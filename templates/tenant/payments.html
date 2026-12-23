@@ -1,39 +1,55 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="alert alert-info">
-  <div>{{ t('editable_window_hint') }}</div>
-  <div style="margin-top:4px;font-weight:500;">{{ t('cash_approval_hint') }}</div>
+<div class="page-header">
+  <div>
+    <h1 class="page-h1">{{ t('nav_payments') }}</h1>
+    <p class="page-subtitle">{{ t('record_already_made_hint') }}</p>
+  </div>
 </div>
 
 {% if ledger %}
-<div class="card">
+<section class="hero-card" aria-labelledby="pay-ledger-heading">
   <div class="row-between">
-    <div>
-      <strong>{{ ledger.billing_month }}</strong> &mdash;
-      {% if ledger.current_month_rent and ledger.current_month_rent > 0 %}
-        {{ t('monthly_rent') }}: <strong>₹{{ format_inr(ledger.current_month_rent) }}</strong>
-      {% else %}
-        <span class="badge badge-rent_not_set">{{ t('rent_not_set') }}</span>
-      {% endif %}
-      <span class="badge badge-{{ ledger.month_status }}">{{ t(ledger.month_status) }}</span>
-    </div>
-    <div class="muted" style="font-size:12px;">{{ t('as_of_label') }}: {{ ledger.as_of_ist }}</div>
+    <div id="pay-ledger-heading" class="hero-eyebrow">{{ ledger.billing_month }}</div>
+    <span class="badge badge-{{ ledger.month_status }}">{{ t(ledger.month_status) }}</span>
   </div>
-  <div class="muted" style="margin-top:6px;">
-    {{ 'मंज़ूर जमा:' if lang == 'hi' else 'Approved Paid:' }} <strong>₹{{ format_inr(ledger.current_month_approved_paid) }}</strong>
-    {% if ledger.arrears_prior > 0 %} &bull; {{ t('arrears_prior') }}: <strong style="color:#c5221f;">₹{{ format_inr(ledger.arrears_prior) }}</strong>{% endif %}
-    {% if ledger.net_balance_due > 0 and ledger.month_status != 'rent_not_set' %} &bull; {{ t('net_balance_due') }}: <strong style="color:#c5221f;">₹{{ format_inr(ledger.net_balance_due) }}</strong>{% endif %}
-    {% if ledger.advance_balance > 0 %} &bull; {{ t('advance') }}: <strong style="color:#137333;">₹{{ format_inr(ledger.advance_balance) }}</strong>{% endif %}
-    {% if ledger.current_month_pending > 0 %} &bull; <span class="badge badge-pending">{{ t('pending_approval_amt') }}: ₹{{ format_inr(ledger.current_month_pending) }}</span>{% endif %}
+  <div class="hero-amount">
+    {% if ledger.net_balance_due > 0 and ledger.month_status != 'rent_not_set' %}
+      ₹{{ format_inr(ledger.net_balance_due) }}
+    {% elif ledger.advance_balance > 0 %}
+      <span style="color:var(--success);">₹{{ format_inr(ledger.advance_balance) }}</span>
+    {% elif ledger.current_month_rent and ledger.current_month_rent > 0 %}
+      ₹{{ format_inr(ledger.current_month_rent) }}
+    {% else %}
+      <span class="badge badge-rent_not_set" style="font-size:15px;">{{ t('rent_not_set') }}</span>
+    {% endif %}
   </div>
-</div>
+  <div class="hero-meta-row">
+    <span class="muted" style="font-size:13px;">
+      {{ 'मंज़ूर जमा:' if lang == 'hi' else 'Approved Paid:' }} <strong>₹{{ format_inr(ledger.current_month_approved_paid) }}</strong>
+    </span>
+    {% if ledger.arrears_prior > 0 %}
+      <span class="badge badge-warn">{{ t('arrears_prior') }}: ₹{{ format_inr(ledger.arrears_prior) }}</span>
+    {% endif %}
+    {% if ledger.net_balance_due > 0 and ledger.month_status != 'rent_not_set' %}
+      <span class="muted" style="font-size:13px;">{{ t('net_balance_due') }}: <strong style="color:var(--danger);">₹{{ format_inr(ledger.net_balance_due) }}</strong></span>
+    {% endif %}
+    {% if ledger.advance_balance > 0 %}
+      <span class="badge badge-approved">{{ t('advance') }}: ₹{{ format_inr(ledger.advance_balance) }}</span>
+    {% endif %}
+    {% if ledger.current_month_pending > 0 %}
+      <span class="badge badge-pending">{{ t('pending_approval_amt') }}: ₹{{ format_inr(ledger.current_month_pending) }}</span>
+    {% endif %}
+  </div>
+  <div class="muted" style="font-size:11px;margin-top:6px;">{{ t('as_of_label') }}: {{ ledger.as_of_ist }}</div>
+</section>
 {% endif %}
 
-<div class="card">
-  <div class="row-between" style="margin-bottom:6px;">
-    <h2 class="card-title" style="margin:0;">{{ t('log_payment') }}</h2>
-    <div style="font-weight:800;color:#0f62fe;">
+<section class="card" aria-labelledby="record-payment-heading">
+  <div class="row-between" style="margin-bottom:8px;">
+    <h2 id="record-payment-heading" class="section-h2" style="margin:0;">{{ t('log_payment') }}</h2>
+    <div style="font-weight:800;color:var(--primary-dark);">
       {% if ledger and ledger.current_month_rent > 0 %}
         {{ t('monthly_rent') }}: ₹{{ format_inr(ledger.current_month_rent) }}
       {% else %}
@@ -41,7 +57,12 @@
       {% endif %}
     </div>
   </div>
-  <p class="help-text" style="margin-top:0;">{{ t('record_already_made_hint') }}</p>
+
+  <div class="alert alert-info" style="font-size:13px;">
+    <div>{{ t('cash_approval_hint') }}</div>
+    <div style="margin-top:4px;font-weight:500;">{{ t('editable_window_hint') }}</div>
+  </div>
+
   <form method="post" action="/tenant/payments" enctype="multipart/form-data" data-compress-uploads="1"
         onsubmit="return confirm('{{ 'पुष्टि करें कि आपने यह भुगतान मालिक को पहले ही कर दिया है?' if lang == 'hi' else 'Confirm you are recording a payment already made (Month, Amount, Mode, Date)?' }}');">
     {% if replaces_id %}
@@ -96,14 +117,16 @@
     </div>
     <button type="submit" class="btn btn-success btn-block">{{ t('log_payment') }}</button>
   </form>
-</div>
+</section>
 
-<div class="card">
-  <div class="row-between" style="margin-bottom:8px;">
-    <h3 class="card-title" style="margin:0;">{{ t('nav_payments') }} ({{ payments_total if payments_total is defined else payments|length }})</h3>
+<section class="card" aria-labelledby="pay-history-heading">
+  <div class="row-between" style="margin-bottom:10px;">
+    <h2 id="pay-history-heading" class="section-h2" style="margin:0;">{{ t('nav_payments') }} ({{ payments_total if payments_total is defined else payments|length }})</h2>
     <form method="get" action="/tenant/payments" class="inline-actions">
-      <input type="month" name="month" value="{{ filter_month or '' }}" style="width:auto;min-height:36px;">
-      <select name="status" style="width:auto;min-height:36px;">
+      <label for="filter_month" class="skip-link">{{ t('billing_month') }}</label>
+      <input id="filter_month" type="month" name="month" value="{{ filter_month or '' }}" style="width:auto;min-height:40px;">
+      <label for="filter_status" class="skip-link">{{ t('filter') }}</label>
+      <select id="filter_status" name="status" style="width:auto;min-height:40px;">
         <option value="all" {{ 'selected' if filter_status == 'all' else '' }}>{{ t('all') }}</option>
         <option value="pending" {{ 'selected' if filter_status == 'pending' else '' }}>{{ t('status_pending') }}</option>
         <option value="approved" {{ 'selected' if filter_status == 'approved' else '' }}>{{ t('status_approved') }}</option>
@@ -113,6 +136,7 @@
       <button type="submit" class="btn btn-outline btn-sm">{{ t('filter') }}</button>
     </form>
   </div>
+
   {% if not payments %}
     <p class="muted">{{ 'अभी कोई भुगतान दर्ज नहीं है।' if lang == 'hi' else 'No payments logged yet.' }}</p>
   {% endif %}
@@ -121,10 +145,10 @@
   <div class="tenant-item">
     <div class="row-between">
       <div>
-        <strong style="font-size:17px;">{{ p.billing_month }}</strong> &mdash;
-        <strong style="color:#137333;font-size:18px;">₹{{ format_inr(p.amount_paid) }}</strong>
+        <strong style="font-size:16px;">{{ p.billing_month }}</strong> &mdash;
+        <strong style="color:var(--success);font-size:18px;">₹{{ format_inr(p.amount_paid) }}</strong>
         <span class="badge badge-{{ p.approval_status }}">{{ t('status_' ~ p.approval_status) }}</span>
-        <div class="muted">
+        <div class="muted" style="font-size:13px;margin-top:4px;">
           {{ payment_method_label(p.payment_method) }} &bull; {{ p.payment_date }}
           {% if p.transaction_id %} &bull; {{ t('transaction_id') }}: <strong>{{ p.transaction_id }}</strong>{% endif %}
           {% if p.screenshot_path %} &bull; <a href="/docs/{{ p.screenshot_path }}" target="_blank">{{ t('view_screenshot') }}</a>{% endif %}
@@ -132,10 +156,10 @@
           {% if p.reference_note %} &bull; {{ p.reference_note }}{% endif %}
         </div>
         {% if p.review_note %}
-        <div class="muted" style="font-size:13px;">{{ 'समीक्षा कारण:' if lang == 'hi' else 'Review Note:' }} {{ p.review_note }}</div>
+        <div class="muted" style="font-size:13px;margin-top:4px;">{{ 'समीक्षा कारण:' if lang == 'hi' else 'Review Note:' }} {{ p.review_note }}</div>
         {% endif %}
         {% if p.reversal_reason %}
-        <div class="muted" style="font-size:13px;color:#b06000;">{{ 'निरस्त कारण:' if lang == 'hi' else 'Reversal Reason:' }} {{ p.reversal_reason }}</div>
+        <div class="muted" style="font-size:13px;margin-top:4px;color:var(--warn);">{{ 'निरस्त कारण:' if lang == 'hi' else 'Reversal Reason:' }} {{ p.reversal_reason }}</div>
         {% endif %}
       </div>
       <div>
@@ -162,31 +186,31 @@
       <form method="post" action="/tenant/payments/{{ p.id }}/edit" enctype="multipart/form-data" data-compress-uploads="1" style="margin-top:10px;">
         <div class="grid-3">
           <div class="form-group">
-            <label>{{ t('amount_paid') }}</label>
-            <input name="amount_paid" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" required value="{{ p.amount_paid|int }}">
+            <label for="edit_amt_{{ p.id }}">{{ t('amount_paid') }}</label>
+            <input id="edit_amt_{{ p.id }}" name="amount_paid" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" required value="{{ p.amount_paid|int }}">
           </div>
           <div class="form-group">
-            <label>{{ t('payment_method') }}</label>
-            <select name="payment_method" data-txn-target="edit-txn-{{ p.id }}" data-require-ss="{{ '0' if p.screenshot_path else '1' }}">
+            <label for="edit_pm_{{ p.id }}">{{ t('payment_method') }}</label>
+            <select id="edit_pm_{{ p.id }}" name="payment_method" data-txn-target="edit-txn-{{ p.id }}" data-require-ss="{{ '0' if p.screenshot_path else '1' }}">
               {% for pm in ['cash', 'upi', 'bank_transfer', 'other'] %}
               <option value="{{ pm }}" {{ 'selected' if p.payment_method == pm else '' }}>{{ payment_method_label(pm) }}</option>
               {% endfor %}
             </select>
           </div>
           <div class="form-group">
-            <label>{{ t('reference_note') }}</label>
-            <input name="reference_note" type="text" value="{{ p.reference_note }}">
+            <label for="edit_note_{{ p.id }}">{{ t('reference_note') }}</label>
+            <input id="edit_note_{{ p.id }}" name="reference_note" type="text" value="{{ p.reference_note }}">
           </div>
         </div>
         <div id="edit-txn-{{ p.id }}" style="{{ 'display:none;' if p.payment_method == 'cash' else '' }}">
           <div class="grid-2">
             <div class="form-group">
-              <label>{{ t('transaction_id') }} *</label>
-              <input name="transaction_id" type="text" data-txn-id="1" value="{{ p.transaction_id }}">
+              <label for="edit_txn_id_{{ p.id }}">{{ t('transaction_id') }} *</label>
+              <input id="edit_txn_id_{{ p.id }}" name="transaction_id" type="text" data-txn-id="1" value="{{ p.transaction_id }}">
             </div>
             <div class="form-group">
-              <label>{{ t('payment_screenshot') }} {{ '' if p.screenshot_path else '*' }}</label>
-              <input name="screenshot_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" data-txn-ss="1">
+              <label for="edit_ss_{{ p.id }}">{{ t('payment_screenshot') }} {{ '' if p.screenshot_path else '*' }}</label>
+              <input id="edit_ss_{{ p.id }}" name="screenshot_file" type="file" accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf" data-txn-ss="1">
             </div>
           </div>
         </div>
@@ -206,6 +230,6 @@
     </div>
   </div>
   {% endif %}
-</div>
+</section>
 
 {% endblock %}
